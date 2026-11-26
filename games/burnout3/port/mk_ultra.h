@@ -1,0 +1,88 @@
+/*
+ * MK ULTRA's parts (mk_ultra.cpp: the shots and the item boxes; mk_track.cpp:
+ * the race's road; mk_draw.cpp: what is drawn over the race's picture).
+ */
+
+#pragma once
+
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+#include "ps2host/host.h"
+#include "ps2host/run.h"
+
+namespace mk {
+
+struct Vec {
+    float x = 0, y = 0, z = 0;
+};
+inline Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec operator*(Vec a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+inline float Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline float Length(Vec a) { return std::sqrt(Dot(a, a)); }
+inline Vec Unit(Vec a) {
+    const float l = Length(a);
+    return l > 1e-4f ? a * (1.0f / l) : Vec{0, 0, 1};
+}
+inline Vec Flat(Vec a) { return {a.x, 0, a.z}; }
+
+inline float F32(u32 a) {
+    const u32 b = generated::ReadU32(a);
+    float f;
+    std::memcpy(&f, &b, 4);
+    return f;
+}
+inline void WriteF32(u32 a, float f) {
+    u32 b;
+    std::memcpy(&b, &f, 4);
+    generated::Write32(a, b);
+}
+inline Vec Vec3(u32 a) { return {F32(a), F32(a + 4), F32(a + 8)}; }
+inline bool InRam(u32 a) { return a >= 0x00100000u && a < 0x02000000u - 0x3000u && (a & 3u) == 0; }
+
+// ------------------------------------------------------------ the road (mk_track.cpp)
+
+/* A place on the road: how far along it, in sections (the whole part the
+   section, the rest how far to the next), and how far across, in metres from
+   its middle (negative towards one edge, positive towards the other). */
+struct RoadPlace {
+    float along = 0, across = 0;
+};
+
+/* The race's road read from the game's memory (again if it changed): false
+   when the race has none known. */
+bool TrackRead();
+int TrackSections();
+/* The place on the road nearest PLACE; HINT (a section, or -1) is where to
+   look first. `off` is how far from the road's surface it is, in metres (0
+   on it). */
+RoadPlace TrackLocate(Vec place, float hint, float* off = nullptr);
+/* The world's place of a road place, the way along the road there (towards
+   the next section), the way across (towards positive `across`), half the
+   road's width and a section's length. */
+Vec TrackWorld(RoadPlace place, Vec* along = nullptr, Vec* across = nullptr, float* half_width = nullptr,
+               float* section_length = nullptr);
+/* `along` brought into the road's range (it is a loop). */
+float TrackWrap(float along);
+/* The way from A to B along the road, in sections: the shorter way round. */
+float TrackAhead(float a, float b);
+
+// ------------------------------------------------------------ the drawing (mk_draw.cpp)
+
+enum Model { kModelGreen, kModelRed, kModelBlue, kModelBox, kModels };
+
+/* Something to draw: a model at a place of the world, turned about the
+   upright by `turn` (radians). */
+struct Thing {
+    int model = kModelGreen;
+    Vec place;
+    float turn = 0;
+};
+
+/* The things drawn over the race's picture, behind what is nearer than they
+   are. Called with the race's HUD just drawn (0x001A0790). */
+void Draw(lifted::Context& c, std::vector<Thing> things);
+
+}  // namespace mk

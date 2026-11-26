@@ -881,11 +881,12 @@ void RegisterGraphics() {
    PS2_FX_LOG=1 tells each camera's mapping. */
 /* A place of the race's world on its picture (mk_ultra.cpp: its shots drawn
    over it): x and y as fractions of the picture, from its top left; how far
-   ahead of the camera it is, in metres; and the picture's height a metre
-   takes there. False behind the camera, or with no camera yet. The
+   ahead of the camera it is, in metres; the picture's height a metre takes
+   there; and the depth buffer's value for it (zScale / depth + zShift, the
+   RwCamera's +0x8C and +0x90). False behind the camera, or with no camera yet. The
    RwCamera's view matrix (+0x20: RenderWare's, which takes a world point to
    the picture's 0-1 once divided by its depth). */
-bool ProjectToPicture(const float* world, float* x, float* y, float* depth, float* per_metre) {
+bool ProjectToPicture(const float* world, float* x, float* y, float* depth, float* per_metre, u32* z) {
     const u32 camera = CameraOf(0);
     if (!camera) return false;
     float out[3];
@@ -898,6 +899,8 @@ bool ProjectToPicture(const float* world, float* x, float* y, float* depth, floa
     *y = out[1] / out[2];
     *depth = out[2];
     *per_metre = 1.0f / (2.0f * window_y * out[2]);
+    const float deep = F32(camera + 0x8Cu) / out[2] + F32(camera + 0x90u);
+    *z = deep <= 0.0f ? 0u : deep >= 16777215.0f ? 0xFFFFFFu : u32(deep);
     return true;
 }
 

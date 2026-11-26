@@ -130,8 +130,14 @@ constexpr Bindings kControllerAsGame = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1
 constexpr Bindings kControllerClassic = {{0, kCircle, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, kL3, 14, 15}};
 // MODERN: accelerate R2, brake L2, boost Cross, look back Square, next song
 // L1 - and R1 (on the race's R2, which does nothing).
-constexpr Bindings kControllerModern = {{kSelect, kCircle, kR3, kStart, kUp, kRight, kDown, kLeft, kL1, kR1, kSquare,
+// (R1 - an Xbox controller's RB - is MK ULTRA's FIRE, the game's R3; the
+// CRASH BREAKER, the game's R2, on the right stick pressed.)
+constexpr Bindings kControllerModern = {{kSelect, kCircle, kR1, kStart, kUp, kRight, kDown, kLeft, kL1, kR3, kSquare,
                                          kCross, kTriangle, kL3, kR2, kL2}};
+// MODERN before FIRE took R1 (0.9.0 and before): a layout saved as it becomes
+// the one above.
+constexpr Bindings kControllerModernBeforeFire = {{kSelect, kCircle, kR3, kStart, kUp, kRight, kDown, kLeft, kL1, kR1,
+                                                   kSquare, kCross, kTriangle, kL3, kR2, kL2}};
 // The layouts before the horn moved (0.6 and before): a racing layout saved
 // as one of them is that layout still.
 constexpr Bindings kControllerModernBefore = {{kSelect, kL3, kR3, kStart, kUp, kRight, kDown, kLeft, kL1, kR1,
@@ -176,7 +182,7 @@ void Load() {
             if (!forced) b = bindings::Load(Engine(device), ContextKey(context), b, kLog);
             if (device == Device::kController && context == Context::kRacing) {
                 if (Same(b, kControllerAsGame)) b = kControllerClassic;
-                else if (Same(b, kControllerModernBefore)) b = kControllerModern;
+                else if (Same(b, kControllerModernBefore) || Same(b, kControllerModernBeforeFire)) b = kControllerModern;
             }
             Of(device, context) = b;
         }

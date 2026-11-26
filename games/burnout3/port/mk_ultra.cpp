@@ -1,20 +1,33 @@
 /*
- * MK ULTRA (PC SETTINGS > MODS): shots between the race's cars, paid for in
- * boost. Three of them, chosen with CHANGE WEAPON and let go with FIRE
- * (controls.cpp: Select and R3 of the DualShock 2 the game reads, which the
- * race itself does not use):
+ * MK ULTRA (PC SETTINGS > MODS): shots between the race's cars. Three of
+ * them:
  *
- *   GREEN  a quarter of the boost bar: straight ahead (behind while LOOK
- *          BACK is held), whoever is in its way
- *   RED    half the bar: after the car ahead
- *   BLUE   the whole bar: after the race's leader
+ *   GREEN  along the road, straight (behind while LOOK BACK is held); it
+ *          bounces off the road's edges, a few times, and hits whoever is in
+ *          its way
+ *   RED    along the road after the car ahead
+ *   BLUE   along the road after the race's leader
+ *
+ * and two ways to have one, the mod's setting ("mod.mk_ultra"):
+ *
+ *   BOOST  paid for in boost - a quarter of the bar, half, the whole - the
+ *          shot chosen with CHANGE WEAPON
+ *   ITEMS  picked up: rows of item boxes across the road, all the way
+ *          round; driving through one gives a shot, by the car's rank (the
+ *          leader mostly green ones, the last more red and blue), one held
+ *          at a time
+ *
+ * both let go with FIRE (controls.cpp: Select and R3 of the DualShock 2 the
+ * game reads, which the race itself does not use).
  *
  * A shot is not an object of the game's: each PC of the race follows every
  * shot itself, from the message that fired it (its place, its heading, the
- * place of the car it is after), and each PC decides for the cars that are
- * its own - its player's, and the AI's cars for the PC that fired - that one
- * is hit, and crashes it with the game's own function, the one its network
- * code crashes a car with (0x001AF450). Nothing of the race's rules changes.
+ * place of the car it is after), on the road as the game describes it
+ * (mk_track.cpp), and each PC decides for the cars that are its own - its
+ * player's, and the AI's cars for the PC that fired - that one is hit, and
+ * crashes it with the game's own function, the one its network code crashes
+ * a car with (0x001AF450). Nothing of the race's rules changes. The boxes
+ * are where the road says, the same on every PC.
  *
  * The messages go beside the game's own, by the LAN lobby's discovery port
  * (lan_lobby.cpp, UDP 21801): the PC serving the lobby passes each one on to
@@ -23,9 +36,10 @@
  * (lan_lobby.cpp, kRaceSettings).
  *
  * What the game's memory gives (NTSC-U; docs: the project's
- * idees/projectiles.md):
+ * course/voitures-et-crash.md):
  *   0x0064D37C  the race's cars, how many; 0x0064D388 their objects
  *   car +0x00   RenderWare's matrix: right, up, at (16 bytes each), +0x30 place
+ *   car +0x10C0 its rank in the race (a byte, 1 the leader)
  *   car +0x11C0 the boost bar's size, +0x11C4 the boost in it
  *   car +0x19AC its number in the race (a signed byte)
  *   car +0x2430 its vehicle (0 for another player's car: then the race's
@@ -35,16 +49,12 @@
  *               +0x210 crashing (a byte), +0x13F4 its car
  *   0x001AF450(0x0055E948, vehicle, the car's number, 0, 0): the car crashes
  *
- * A shot is drawn as a disc of its colour over the race's picture, after the
- * HUD (0x001A0790): GS registers in a 2D batch of the game's, as its
- * builders make them (widescreen.cpp) - where the camera sees the shot's place,
- * as large as a ball of 0.7 m there. Nothing hides it: seen through walls.
- *
- * B3_MK_LOG=1 logs every shot; B3_MK_MARK=1 draws a disc on every car (the
- * drawing's test); B3_MK_TEST=FRAME:WHAT,... does at a frame
- * what a player would (green, red, blue, back: fired; self: this car
- * crashed; boost: the bar filled; cars: the race's cars logged) - a scripted
- * run's; +FRAME counts from the race's first frame.
+ * B3_MK_LOG=1 logs every shot; B3_MK_MARK=1 draws a shell over every car
+ * (the drawing's test); B3_MK_TEST=FRAME:WHAT,... does at a frame what a
+ * player would (green, red, blue, back, side: fired; hold_green, hold_red,
+ * hold_blue: that item held; fire: FIRE pressed; self: this car crashed;
+ * boost, empty: the bar; cars, road: logged) - a scripted run's; +FRAME
+ * counts from the race's first frame.
  */
 
 #include <algorithm>
@@ -61,64 +71,43 @@
 
 #include "ps2host/sockets.h"
 #include "ps2host/bindings.h"
-#include "ps2host/host.h"
-#include "ps2host/run.h"
 #include "ps2host/settings.h"
+#include "mk_ultra.h"
 
 bool ControlsRacing();              // controls.cpp
 bool ControlsHeld(int input);       // controls.cpp: the DualShock 2 the bindings make, racing
-// graphics.cpp: a place of the world on the race's picture
-bool ProjectToPicture(const float* world, float* x, float* y, float* depth, float* per_metre);
 
 namespace {
 
 namespace bindings = ps2host::bindings;
+using namespace mk;
 
 const bool kLog = std::getenv("B3_MK_LOG") != nullptr;
+
+/* The mod's setting: off, shots paid in boost, or picked up from boxes. */
+enum Mode { kOff, kBoost, kItems };
+Mode ModeNow() {
+    if (std::getenv("PS2HOST_MODS_OFF")) return kOff;
+    const std::string v = ps2host::Setting("mod.mk_ultra", "off");
+    return v == "items" ? kItems : (v == "on" || v == "boost") ? kBoost : kOff;
+}
 
 // ------------------------------------------------------------ the game's memory
 
 constexpr u32 kCarCount = 0x0064D37Cu, kCarList = 0x0064D388u;
-constexpr u32 kCarPlace = 0x30u, kCarAt = 0x20u, kCarBoostSize = 0x11C0u, kCarBoost = 0x11C4u, kCarNumber = 0x19ACu,
-              kCarVehicle = 0x2430u;
+constexpr u32 kCarPlace = 0x30u, kCarAt = 0x20u, kCarRank = 0x10C0u, kCarBoostSize = 0x11C0u, kCarBoost = 0x11C4u,
+              kCarNumber = 0x19ACu, kCarVehicle = 0x2430u;
 constexpr u32 kVehicleVelocity = 0xB0u, kVehicleCrashing = 0x210u, kVehicleCar = 0x13F4u;
-constexpr u32 kClassPlayer = 0x004DDF00u, kClassAi = 0x004DDF70u, kClassOther = 0x004DE130u;
+constexpr u32 kClassPlayer = 0x004DDF00u, kClassAi = 0x004DDF70u;
 constexpr u32 kVehicles = 0x0055EFECu, kVehiclesStep = 0x30u;   // the race's vehicles, by the car's number
 constexpr u32 kCrash = 0x001AF450u, kCrashes = 0x0055E948u;
 constexpr int kMaxCars = 8;
-
-struct Vec {
-    float x = 0, y = 0, z = 0;
-};
-Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-Vec operator*(Vec a, float s) { return {a.x * s, a.y * s, a.z * s}; }
-float Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-float Length(Vec a) { return std::sqrt(Dot(a, a)); }
-Vec Unit(Vec a) {
-    const float l = Length(a);
-    return l > 1e-4f ? a * (1.0f / l) : Vec{0, 0, 1};
-}
-Vec Flat(Vec a) { return {a.x, 0, a.z}; }
-
-float F32(u32 a) {
-    const u32 b = generated::ReadU32(a);
-    float f;
-    std::memcpy(&f, &b, 4);
-    return f;
-}
-void WriteF32(u32 a, float f) {
-    u32 b;
-    std::memcpy(&b, &f, 4);
-    generated::Write32(a, b);
-}
-Vec Vec3(u32 a) { return {F32(a), F32(a + 4), F32(a + 8)}; }
-bool InRam(u32 a) { return a >= 0x00100000u && a < 0x02000000u - 0x3000u && (a & 3u) == 0; }
 
 /* A car of the race, as this frame has it. */
 struct Car {
     u32 car = 0, vehicle = 0, kind = 0;     // (kind: the vehicle's class)
     Vec place, at, velocity;
+    int rank = 0, number = -1;
     bool Mine() const { return kind == kClassPlayer; }
     bool Ai() const { return kind == kClassAi; }
     bool Crashing() const { return generated::ReadU8(vehicle + kVehicleCrashing) != 0; }
@@ -144,6 +133,8 @@ std::vector<Car> Cars() {
         c.place = Vec3(c.car + kCarPlace);
         c.at = Vec3(c.car + kCarAt);
         c.velocity = Vec3(c.vehicle + kVehicleVelocity);
+        c.rank = generated::ReadU8(c.car + kCarRank);
+        c.number = number;
         cars.push_back(c);
     }
     return cars;
@@ -164,10 +155,11 @@ void Crash(lifted::Context& c, const Car& car) {
 
 // ------------------------------------------------------------ the messages
 
-/* "B3MK1 " and a line: HELLO (a PC of the lobby, to be sent the others'),
-   F id kind x y z dx dy dz speed tx ty tz (a shot fired: where, its heading,
-   the place of the car it is after - 0 0 0 none), H id (a shot that hit). */
-constexpr const char kStampText[] = "B3MK1 ";
+/* "B3MK2 " and a line: HELLO (a PC of the lobby, to be sent the others'),
+   F id kind x y z dx dy dz speed car (a shot fired: where, its heading, the
+   race number of the car it is after - -1 none), H id (a shot that hit),
+   B number (an item box taken: gone for a while). */
+constexpr const char kStampText[] = "B3MK2 ";
 constexpr std::size_t kStampSize = sizeof kStampText - 1;
 constexpr unsigned short kPort = 21801;
 
@@ -211,11 +203,14 @@ std::vector<std::string> Received() {
 
 enum Kind { kGreen, kRed, kBlue, kKinds };
 const char* const kNames[kKinds] = {"GREEN", "RED", "BLUE"};
-constexpr float kCost[kKinds] = {0.25f, 0.5f, 1.0f};        // of the boost bar's size
-constexpr float kLife[kKinds] = {6.0f, 12.0f, 20.0f};        // seconds
+constexpr float kCost[kKinds] = {0.25f, 0.5f, 1.0f};        // of the boost bar's size (BOOST)
+constexpr float kLife[kKinds] = {14.0f, 20.0f, 40.0f};       // seconds
+constexpr int kBounces = 6;                                  // a green one's, off the road's edges
 constexpr float kHitFlat = 3.2f, kHitHeight = 5.0f;          // metres: a car's half length, and a slope's
 constexpr float kMuzzle = 5.0f;                              // ahead of the car's middle
 constexpr float kSafe = 0.4f;                                // seconds a shot cannot hit the car it left
+constexpr float kEdge = 0.6f;                                // a shot's middle no nearer the road's edge
+constexpr float kClose = 35.0f;                              // metres: a chasing shot leaves the road for its car
 
 struct Shot {
     u32 id = 0;
@@ -224,14 +219,23 @@ struct Shot {
     float speed = 0, age = 0;
     bool mine = false;          // fired here: this PC decides for the AI's cars
     bool chasing = false;
-    Vec target;                 // where the car it is after was last seen
+    int after = -1;             // the car it is after: its number in the race (the same on every PC)
+    Vec target;                 // where that car was last seen
+    // On the road (mk_track.cpp): where, and how fast along and across it.
+    bool on_road = false;
+    RoadPlace road;
+    float along = 0, across = 0;
+    int bounces = 0;
 };
 std::vector<Shot> g_shots;
-int g_weapon = kGreen;
+int g_weapon = kGreen;          // BOOST: the shot chosen
+int g_item = -1;                // ITEMS: the shot held, -1 none
 u64 g_last_frame = 0;
+double g_clock = 0;             // seconds of race, for what turns
 std::string g_notice;
 float g_notice_left = 0;
 std::string g_badge;
+Vec g_me;                       // this PC's car, the last frame of a race
 
 void Notice(const std::string& text, float seconds = 2.0f) {
     g_notice = text;
@@ -252,33 +256,45 @@ int Nearest(const std::vector<Car>& cars, Vec place, float reach) {
     return best;
 }
 
+/* A shot put on the road, if it is near enough to it: its speed along and
+   across from its heading. */
+void OnRoad(Shot& s) {
+    s.on_road = false;
+    if (!TrackSections()) return;
+    float off = 0;
+    s.road = TrackLocate(s.place, -1, &off);
+    if (off > 10.0f) return;
+    Vec along, across;
+    float half = 0;
+    TrackWorld(s.road, &along, &across, &half);
+    s.road.across = std::clamp(s.road.across, -(half - kEdge), half - kEdge);
+    s.along = s.speed * Dot(s.heading, along);
+    s.across = s.speed * Dot(s.heading, across);
+    s.on_road = true;
+}
+
 std::string Line(const Shot& s) {
     char text[200];
-    std::snprintf(text, sizeof text, "F %08X %d %.2f %.2f %.2f %.4f %.4f %.4f %.1f %.2f %.2f %.2f", unsigned(s.id), s.kind,
-                  s.place.x, s.place.y, s.place.z, s.heading.x, s.heading.y, s.heading.z, s.speed,
-                  s.chasing ? s.target.x : 0.0f, s.chasing ? s.target.y : 0.0f, s.chasing ? s.target.z : 0.0f);
+    std::snprintf(text, sizeof text, "F %08X %d %.2f %.2f %.2f %.4f %.4f %.4f %.1f %d", unsigned(s.id), s.kind, s.place.x,
+                  s.place.y, s.place.z, s.heading.x, s.heading.y, s.heading.z, s.speed, s.chasing ? s.after : -1);
     return text;
 }
 
-/* The race's leader among CARS, this PC's player apart: the car farthest
-   along the road is not known yet (the race's ranking is not found), so the
-   one farthest ahead of ME by the way it faces; -1 none ahead. */
+/* The race's leader, this PC's player apart (its own shot is not for
+   itself): the best rank among the others; -1 none. */
 int Leader(const std::vector<Car>& cars, const Car& me) {
     int best = -1;
-    float best_ahead = 0.0f;
-    for (int i = 0; i < int(cars.size()); ++i) {
-        if (cars[i].car == me.car) continue;
-        const float ahead = Dot(cars[i].place - me.place, Unit(Flat(me.at)));
-        if (ahead > best_ahead) {
-            best_ahead = ahead;
-            best = i;
-        }
-    }
+    for (int i = 0; i < int(cars.size()); ++i)
+        if (cars[i].car != me.car && cars[i].rank > 0 && (best < 0 || cars[i].rank < cars[best].rank)) best = i;
     return best;
 }
 
-/* The car ahead of ME: the nearest within a quarter turn of where it faces. */
+/* The car ahead of ME: the one a rank better, if it is within reach; else
+   the nearest within a quarter turn of where this one faces. */
 int Ahead(const std::vector<Car>& cars, const Car& me) {
+    for (int i = 0; i < int(cars.size()); ++i)
+        if (cars[i].car != me.car && me.rank > 1 && cars[i].rank == me.rank - 1 && Length(cars[i].place - me.place) < 600.0f)
+            return i;
     int best = -1;
     float best_distance = 400.0f;
     const Vec at = Unit(Flat(me.at));
@@ -294,15 +310,8 @@ int Ahead(const std::vector<Car>& cars, const Car& me) {
     return best;
 }
 
-/* This PC's player fires KIND (BACK: a green one behind). False without
-   the boost for it. */
-bool Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back, bool free_of_charge) {
-    const float size = F32(me.car + kCarBoostSize), boost = F32(me.car + kCarBoost);
-    const float cost = kCost[kind] * size;
-    if (!free_of_charge) {
-        if (!(size > 0.0f) || boost + 0.5f < cost) return false;
-        WriteF32(me.car + kCarBoost, std::max(0.0f, boost - cost));
-    }
+/* This PC's player fires KIND (BACK: a green one behind). */
+void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
     static u32 seed = u32(std::chrono::steady_clock::now().time_since_epoch().count()) | 1u;
     seed = seed * 1664525u + 1013904223u;
     Shot s;
@@ -318,15 +327,65 @@ bool Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back, bool
     const int after = kind == kRed ? Ahead(cars, me) : kind == kBlue ? Leader(cars, me) : -1;
     if (after >= 0) {
         s.chasing = true;
+        s.after = cars[after].number;
         s.target = cars[after].place;
     }
+    OnRoad(s);
     g_shots.push_back(s);
     Send(Line(s));
     if (kLog)
-        std::fprintf(stderr, "[mk] fired %s %08X at (%.1f %.1f %.1f) heading (%.2f %.2f) speed %.0f%s\n", kNames[kind],
+        std::fprintf(stderr, "[mk] fired %s %08X at (%.1f %.1f %.1f) heading (%.2f %.2f) speed %.0f%s%s\n", kNames[kind],
                      unsigned(s.id), s.place.x, s.place.y, s.place.z, s.heading.x, s.heading.z, s.speed,
-                     s.chasing ? ", after a car" : "");
+                     s.chasing ? ", after a car" : "", s.on_road ? ", on the road" : "");
+}
+
+/* BOOST: the shot paid for; false without the boost for it. */
+bool Pay(const Car& me, int kind) {
+    const float size = F32(me.car + kCarBoostSize), boost = F32(me.car + kCarBoost);
+    const float cost = kCost[kind] * size;
+    if (!(size > 0.0f) || boost + 0.5f < cost) return false;
+    WriteF32(me.car + kCarBoost, std::max(0.0f, boost - cost));
     return true;
+}
+
+// ------------------------------------------------------------ the item boxes
+
+struct Box {
+    Vec place;
+    float hidden = 0;           // seconds until it is back
+};
+std::vector<Box> g_boxes;
+constexpr float kBoxBack = 6.0f, kBoxReach = 2.6f;
+
+/* Rows of four across the road, every 300 m or so all the way round - the
+   same on every PC, the road being the game's. */
+void PlaceBoxes() {
+    g_boxes.clear();
+    const int sections = TrackSections();
+    if (sections < 100) return;
+    const int rows = std::max(3, sections / 50);
+    for (int r = 0; r < rows; ++r) {
+        const float along = 25.0f + float(r) * float(sections) / float(rows);
+        float half = 0;
+        TrackWorld({along, 0}, nullptr, nullptr, &half);
+        for (int k = 0; k < 4; ++k) {
+            Box b;
+            b.place = TrackWorld({along, half * (-0.66f + 0.44f * float(k))}) + Vec{0, 1.0f, 0};
+            g_boxes.push_back(b);
+        }
+    }
+    if (kLog) std::fprintf(stderr, "[mk] %zu item boxes in %d rows\n", g_boxes.size(), rows);
+}
+
+/* The shot a box gives a car of RANK among CARS: the leader mostly green
+   ones, the last more red and blue. */
+int Roll(int rank, int cars) {
+    static u32 seed = u32(std::chrono::steady_clock::now().time_since_epoch().count()) * 2654435761u | 1u;
+    seed = seed * 1664525u + 1013904223u;
+    const float back = cars > 1 ? std::clamp(float(rank - 1) / float(cars - 1), 0.0f, 1.0f) : 0.5f;
+    const float green = 70.0f - 40.0f * back, red = 25.0f + 20.0f * back, blue = rank <= 1 ? 0.0f : 5.0f + 20.0f * back;
+    const float roll = float(seed >> 8) / float(1u << 24) * (green + red + blue);
+    return roll < green ? kGreen : roll < green + red ? kRed : kBlue;
 }
 
 /* A line from another PC. */
@@ -334,16 +393,17 @@ void Take(const std::string& line) {
     if (line.rfind("F ", 0) == 0) {
         Shot s;
         unsigned id = 0;
-        if (std::sscanf(line.c_str(), "F %x %d %f %f %f %f %f %f %f %f %f %f", &id, &s.kind, &s.place.x, &s.place.y,
-                        &s.place.z, &s.heading.x, &s.heading.y, &s.heading.z, &s.speed, &s.target.x, &s.target.y,
-                        &s.target.z) != 12)
+        if (std::sscanf(line.c_str(), "F %x %d %f %f %f %f %f %f %f %d", &id, &s.kind, &s.place.x, &s.place.y, &s.place.z,
+                        &s.heading.x, &s.heading.y, &s.heading.z, &s.speed, &s.after) != 10)
             return;
         if (s.kind < 0 || s.kind >= kKinds || !(s.speed > 0.0f) || s.speed > 400.0f) return;
         s.id = id;
         s.heading = Unit(s.heading);
-        s.chasing = s.target.x != 0.0f || s.target.y != 0.0f || s.target.z != 0.0f;
+        s.chasing = s.after >= 0;
+        s.target = s.place;
         for (const Shot& known : g_shots)
             if (known.id == s.id) return;
+        OnRoad(s);
         if (g_shots.size() < 64) g_shots.push_back(s);
         if (kLog) std::fprintf(stderr, "[mk] another player's %s %08X\n", kNames[s.kind], id);
     } else if (line.rfind("H ", 0) == 0) {
@@ -354,7 +414,68 @@ void Take(const std::string& line) {
                 g_shots.erase(g_shots.begin() + i);
                 break;
             }
+    } else if (line.rfind("B ", 0) == 0) {
+        const unsigned long box = std::strtoul(line.c_str() + 2, nullptr, 10);
+        if (box < g_boxes.size()) g_boxes[box].hidden = kBoxBack;
     }
+}
+
+/* A shot a step of SECONDS further: along the road if it is on it, bouncing
+   off its edges; else straight on. False once it is spent. */
+bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) {
+    s.age += seconds;
+    if (s.age > kLife[s.kind]) return false;
+    int after = -1;
+    if (s.chasing) {
+        // The car it is after, as this PC sees it.
+        for (int i = 0; i < int(cars.size()); ++i)
+            if (cars[i].number == s.after) after = i;
+        if (after >= 0) {
+            s.target = cars[after].place;
+            // Never outrun: always faster than the car it is after.
+            s.speed = std::max(s.speed, Length(cars[after].velocity) + (s.kind == kBlue ? 40.0f : 25.0f));
+        }
+    }
+    *after_out = after;
+    const bool close = after >= 0 && Length(s.target - s.place) < kClose;
+    if (s.on_road && !close) {
+        Vec along, across;
+        float half = 0, length = 1;
+        TrackWorld(s.road, &along, &across, &half, &length);
+        if (s.chasing && after >= 0) {
+            // Along the road towards its car, and across to the car's side of it.
+            const RoadPlace to = TrackLocate(s.target, s.road.along);
+            s.along = TrackAhead(s.road.along, to.along) >= 0 ? s.speed : -s.speed;
+            const float aim = s.kind == kBlue ? 0.0f : to.across;
+            s.across = std::clamp((aim - s.road.across) * 1.5f, -15.0f, 15.0f);
+        } else if (s.chasing) {
+            s.along = s.along >= 0 ? s.speed : -s.speed;
+            s.across = 0;
+        }
+        s.road.along = TrackWrap(s.road.along + s.along * seconds / length);
+        s.road.across += s.across * seconds;
+        const float room = std::max(0.2f, half - kEdge);
+        if (std::fabs(s.road.across) > room) {
+            s.road.across = s.road.across > 0 ? room : -room;
+            if (!s.chasing) {
+                s.across = -s.across;
+                if (++s.bounces > kBounces) return false;
+            }
+        }
+        s.place = TrackWorld(s.road, &along, &across);
+        s.heading = Unit(along * s.along + across * s.across);
+        return true;
+    }
+    if (close) s.heading = Unit(s.target - s.place);
+    s.place = s.place + s.heading * (s.speed * seconds);
+    if (s.on_road) {
+        s.road = TrackLocate(s.place, s.road.along);
+    } else if (!s.chasing) {
+        // No road to follow: its height is the nearest car's, as the ground rises.
+        const int beside = Nearest(cars, s.place, 80.0f);
+        if (beside >= 0) s.place.y += (cars[beside].place.y - s.place.y) * std::min(1.0f, 4.0f * seconds);
+    }
+    return true;
 }
 
 /* Every shot a step of SECONDS further; the cars it reaches crashed, those
@@ -363,26 +484,9 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
     bool incoming = false;
     for (std::size_t i = 0; i < g_shots.size();) {
         Shot& s = g_shots[i];
-        s.age += seconds;
-        int after = -1;
-        if (s.chasing) {
-            // The car it is after, by where it was last: this PC's own view of it.
-            after = Nearest(cars, s.target, 60.0f);
-            if (after >= 0) {
-                s.target = cars[after].place;
-                s.heading = Unit(s.target - s.place);
-                // Never outrun: always faster than the car it is after.
-                s.speed = std::max(s.speed, Length(cars[after].velocity) + (s.kind == kBlue ? 40.0f : 25.0f));
-            }
-        }
         const Vec before = s.place;
-        s.place = s.place + s.heading * (s.speed * seconds);
-        if (!s.chasing) {
-            // No road to follow: its height is the nearest car's, as the road rises.
-            const int beside = Nearest(cars, s.place, 80.0f);
-            if (beside >= 0) s.place.y += (cars[beside].place.y - s.place.y) * std::min(1.0f, 4.0f * seconds);
-        }
-        bool gone = s.age > kLife[s.kind];
+        int after = -1;
+        bool gone = !Move(s, cars, seconds, &after);
         for (const Car& car : cars) {
             if (gone) break;
             const bool decides = car.Mine() || (car.Ai() && s.mine);
@@ -399,109 +503,26 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             if (car.Mine() && flat < 90.0f && Dot(s.heading, car.place - s.place) > 0.0f) incoming = true;
             if (flat > kHitFlat || height > kHitHeight || !decides || car.Crashing()) continue;
             if (kLog)
-                std::fprintf(stderr, "[mk] %s %08X hits car 0x%08X (%s) at (%.1f %.1f %.1f)\n", kNames[s.kind],
+                std::fprintf(stderr, "[mk] %s %08X hits car 0x%08X (%s) at (%.1f %.1f %.1f), %d bounces\n", kNames[s.kind],
                              unsigned(s.id), unsigned(car.car), car.Mine() ? "this player's" : "an AI's", car.place.x,
-                             car.place.y, car.place.z);
+                             car.place.y, car.place.z, s.bounces);
             Crash(c, car);
             char text[32];
             std::snprintf(text, sizeof text, "H %08X", unsigned(s.id));
             Send(text);
-            Notice(car.Mine() ? std::string(kNames[s.kind]) + " SHOT: YOU ARE HIT!" : "HIT!");
+            Notice(car.Mine() ? std::string(kNames[s.kind]) + " SHELL: YOU ARE HIT!" : "HIT!");
             gone = true;
         }
-        if (gone)
+        if (gone) {
+            if (kLog && s.mine)
+                std::fprintf(stderr, "[mk] %s %08X gone after %.1f s, %d bounces\n", kNames[s.kind], unsigned(s.id), s.age,
+                             s.bounces);
             g_shots.erase(g_shots.begin() + i);
-        else
+        } else {
             ++i;
+        }
     }
     if (incoming && g_notice_left <= 0.0f) Notice("INCOMING!", 0.3f);
-}
-
-// ------------------------------------------------------------ the shots drawn
-//
-// The game's 2D batch (widescreen.cpp): GS packets appended in scratchpad,
-// from [gp-0x6D20], the next free place [gp-0x5D98]; a block of registers
-// (address + data: [gp-0x5D90] is 0xA while one is open, its tag at
-// [gp-0x5D94], the tag's own words at 0x0067CEB0) takes one register an
-// entry, 0x1FF entries at most before 0x0021A4F0 flushes it. The 2D's
-// depth is [gp-0x5D70]; its places are the picture's 640 x 448, from
-// (1728, 1824) in the GS's own.
-
-constexpr u32 kBatchStart = 0xFFFF92E0u, kBatchNow = 0xFFFFA268u, kBatchTag = 0xFFFFA26Cu, kBatchMode = 0xFFFFA270u,
-              kBatchDepth = 0xFFFFA290u;
-constexpr u32 kBatchFlush = 0x0021A4F0u, kBatchBegin = 0x00219CA0u, kBatchEnd = 0x00219D50u, kRegistersTag = 0x0067CEB0u;
-constexpr u64 kGsPrim = 0x00, kGsRgbaq = 0x01, kGsXyz2 = 0x05, kGsAlpha1 = 0x42;
-constexpr int kDiscSides = 16;
-
-struct Batch {
-    lifted::Context& c;
-    u32 gp;
-    bool Usable() const {
-        const u32 now = generated::ReadU32(gp + kBatchNow), start = generated::ReadU32(gp + kBatchStart);
-        return start != 0 && now == 0;     // (no batch open: one of the mod's own, then)
-    }
-    /* Room for ENTRIES registers, and a block of registers open. */
-    void Open(int entries) {
-        const u32 now = generated::ReadU32(gp + kBatchNow) + 8u;
-        const s32 used = s32((now - generated::ReadU32(gp + kBatchStart)) >> 4);
-        if (0x1FF - used < entries + 2) {
-            const lifted::Context saved = c;
-            lifted::Call(c, kBatchFlush, 0x001A0790u);
-            c = saved;
-        }
-        if (generated::ReadU32(gp + kBatchMode) == 0xAu) return;
-        u32 at = generated::ReadU32(gp + kBatchNow);
-        if (at & 0xFu) at += 8u;
-        generated::Write32(gp + kBatchMode, 0xAu);
-        generated::Write64(at, generated::ReadU64(kRegistersTag));
-        generated::Write64(at + 8u, generated::ReadU64(kRegistersTag + 8u));
-        generated::Write32(gp + kBatchTag, at);
-        generated::Write32(gp + kBatchNow, at + 0x10u);
-    }
-    void Push(u64 data, u64 reg) {
-        const u32 at = generated::ReadU32(gp + kBatchNow);
-        generated::Write64(at, data);
-        generated::Write64(at + 8u, reg);
-        generated::Write32(gp + kBatchNow, at + 0x10u);
-        const u32 tag = generated::ReadU32(gp + kBatchTag);
-        generated::Write32(tag, generated::ReadU32(tag) + 1u);
-    }
-    /* A disc at (X, Y), the picture's 640 x 448, RX by RY. */
-    void Disc(float x, float y, float rx, float ry, u32 rgb, u32 alpha) {
-        Open(kDiscSides + 5);
-        const u64 depth = u64(generated::ReadU32(gp + kBatchDepth)) << 32;
-        const auto place = [&](float px, float py) {
-            const s32 gx = s32(std::lround((std::clamp(px, -900.0f, 1500.0f) + 1728.0f) * 16.0f));
-            const s32 gy = s32(std::lround((std::clamp(py, -900.0f, 1300.0f) + 1824.0f) * 16.0f));
-            return u64(u32(gx) & 0xFFFFu) | (u64(u32(gy) & 0xFFFFu) << 16) | depth;
-        };
-        Push(0x44, kGsAlpha1);                   // (the source over what is there, by its alpha)
-        Push(0x45, kGsPrim);                     // a fan, blended, no texture
-        Push(u64(rgb & 0xFFFFFFu) | (u64(alpha) << 24) | (u64(0x3F800000u) << 32), kGsRgbaq);
-        Push(place(x, y), kGsXyz2);
-        for (int i = 0; i <= kDiscSides; ++i) {
-            const float a = 6.2831853f * float(i) / float(kDiscSides);
-            Push(place(x + rx * std::cos(a), y + ry * std::sin(a)), kGsXyz2);
-        }
-    }
-};
-
-constexpr u32 kColour[kKinds] = {0x3CC828u, 0x2828DCu, 0xFF6E3Cu};     // (0xBBGGRR: green, red, blue)
-constexpr float kBall = 0.7f;                                         // a shot's radius, metres
-
-/* A ball at PLACE, as the camera sees it. */
-void Ball(Batch& batch, Vec place, u32 colour) {
-    const float world[3] = {place.x, place.y + 0.5f, place.z};
-    float x = 0, y = 0, depth = 0, per_metre = 0;
-    if (!ProjectToPicture(world, &x, &y, &depth, &per_metre)) return;
-    if (x < -0.2f || x > 1.2f || y < -0.2f || y > 1.2f) return;
-    const float ry = std::clamp(kBall * per_metre * 448.0f, 2.0f, 120.0f);
-    // The 2D's 640 is the picture's whole width, whatever its shape: a 4:3 disc there.
-    const float rx = ry * (640.0f / 448.0f) / ps2host::PictureAspect();
-    const float px = x * 640.0f, py = y * 448.0f;
-    batch.Disc(px, py, rx * 1.25f, ry * 1.25f, 0x101010u, 0x70);
-    batch.Disc(px, py, rx, ry, colour, 0x80);
-    batch.Disc(px - rx * 0.3f, py - ry * 0.35f, rx * 0.3f, ry * 0.3f, 0xFFFFFFu, 0x50);
 }
 
 // ------------------------------------------------------------ a scripted run's
@@ -547,7 +568,8 @@ void MkUltraFrame(lifted::Context& c) {
     const float seconds = std::min(0.1f, float(frame - g_last_frame) / 60.0f);
     g_last_frame = frame;
     const std::vector<std::string> lines = Received();
-    const bool on = ps2host::SettingOn("mod.mk_ultra", false) && std::getenv("PS2HOST_MODS_OFF") == nullptr;
+    const Mode mode = ModeNow();
+    const bool on = mode != kOff;
     std::vector<Car> cars;
     if (on && ControlsRacing()) cars = Cars();
     const Car* me = nullptr;
@@ -558,99 +580,152 @@ void MkUltraFrame(lifted::Context& c) {
         }
     if (!me) {
         // No race going (a menu, the pause screen): the shots wait; out of a race, gone.
-        if (!on || !ControlsRacing()) {
-            if (!on || generated::ReadU32(kCarCount) == 0) g_shots.clear();
-        }
-        if (g_race_from && generated::ReadU32(kCarCount) == 0) {
-            g_race_from = 0;
-            for (Scripted& s : Script())
-                if (s.from_race) s.done = false;
+        if (!on || generated::ReadU32(kCarCount) == 0) {
+            g_shots.clear();
+            g_boxes.clear();
+            g_item = -1;
+            if (g_race_from) {
+                g_race_from = 0;
+                for (Scripted& s : Script())
+                    if (s.from_race) s.done = false;
+            }
         }
         Badge("");
         return;
     }
     if (!g_race_from) {
         g_race_from = frame;
+        g_item = -1;
+        g_boxes.clear();
         if (kLog) std::fprintf(stderr, "[mk] a race, from frame %llu\n", static_cast<unsigned long long>(frame));
     }
+    // The road (read once it is there), and the boxes on it.
+    const bool road = TrackRead();
+    if (mode == kItems && road && g_boxes.empty()) PlaceBoxes();
+    if (mode != kItems) g_boxes.clear();
+    g_me = me->place;
+    g_clock += seconds;
     for (const std::string& line : lines) Take(line);
 
-    static bool fire_was = false, change_was = false;
-    const bool fire = ControlsHeld(bindings::kR3), change = ControlsHeld(bindings::kSelect);
-    if (change && !change_was) g_weapon = (g_weapon + 1) % kKinds;
-    if (fire && !fire_was && !me->Crashing()) {
-        if (!Fire(cars, *me, g_weapon, ControlsHeld(bindings::kL1), false)) Notice("NOT ENOUGH BOOST", 1.0f);
+    // The boxes: back after a while; this car through one takes a shot.
+    for (std::size_t i = 0; i < g_boxes.size(); ++i) {
+        Box& b = g_boxes[i];
+        if (b.hidden > 0) {
+            b.hidden -= seconds;
+            continue;
+        }
+        if (g_item >= 0 || me->Crashing()) continue;
+        if (Length(Flat(b.place - me->place)) > kBoxReach || std::fabs(b.place.y - me->place.y) > 3.5f) continue;
+        b.hidden = kBoxBack;
+        g_item = Roll(me->rank, int(cars.size()));
+        Send("B " + std::to_string(i));
+        if (kLog) std::fprintf(stderr, "[mk] box %zu: a %s shell (rank %d of %zu)\n", i, kNames[g_item], me->rank, cars.size());
     }
-    fire_was = fire;
-    change_was = change;
+
+    static bool fire_was = false, change_was = false;
+    bool fire = ControlsHeld(bindings::kR3);
+    const bool change = ControlsHeld(bindings::kSelect);
     for (Scripted& s : Script()) {
         if (s.done || frame < s.frame + (s.from_race ? g_race_from : 0)) continue;
         s.done = true;
         std::fprintf(stderr, "[mk] frame %llu: %s\n", static_cast<unsigned long long>(frame), s.what.c_str());
-        if (s.what == "green") Fire(cars, *me, kGreen, false, true);
-        else if (s.what == "back") Fire(cars, *me, kGreen, true, true);
-        else if (s.what == "red") Fire(cars, *me, kRed, false, true);
-        else if (s.what == "blue") Fire(cars, *me, kBlue, false, true);
-        else if (s.what == "paid") std::fprintf(stderr, "[mk] paid: %d\n", int(Fire(cars, *me, kGreen, false, false)));
+        if (s.what == "green") Fire(cars, *me, kGreen, false);
+        else if (s.what == "back") Fire(cars, *me, kGreen, true);
+        else if (s.what == "side") {
+            // (a green one half a turn to the side: its bounces)
+            Car turned = *me;
+            const Vec at = Unit(Flat(me->at));
+            turned.at = Vec{at.x * 0.7071f - at.z * 0.7071f, 0, at.x * 0.7071f + at.z * 0.7071f};
+            Fire(cars, turned, kGreen, false);
+        }
+        else if (s.what == "red") Fire(cars, *me, kRed, false);
+        else if (s.what == "blue") Fire(cars, *me, kBlue, false);
+        else if (s.what == "hold_green") g_item = kGreen;
+        else if (s.what == "hold_red") g_item = kRed;
+        else if (s.what == "hold_blue") g_item = kBlue;
+        else if (s.what == "fire") { fire = true; fire_was = false; }
         else if (s.what == "self") Crash(c, *me);
         else if (s.what == "boost") WriteF32(me->car + kCarBoost, F32(me->car + kCarBoostSize));
         else if (s.what == "empty") WriteF32(me->car + kCarBoost, 0.0f);
-        else if (s.what == "cars") {
-            const u32 count = generated::ReadU32(kCarCount);
-            std::fprintf(stderr, "[mk]   the list: %u cars\n", unsigned(count));
-            for (u32 i = 0; i < count && i < 8; ++i) {
-                const u32 car = generated::ReadU32(kCarList + 4 * i);
-                const u32 vehicle = InRam(car) ? generated::ReadU32(car + kCarVehicle) : 0;
-                std::fprintf(stderr, "[mk]   list %u: car 0x%08X its vehicle 0x%08X, the table's 0x%08X\n", unsigned(i),
-                             unsigned(car), unsigned(vehicle), unsigned(generated::ReadU32(kVehicles + kVehiclesStep * i)));
-            }
+        else if (s.what == "road") {
+            float off = 0;
+            const RoadPlace at = TrackLocate(me->place, -1, &off);
+            float half = 0;
+            TrackWorld(at, nullptr, nullptr, &half);
+            std::fprintf(stderr, "[mk]   the road: %d sections; this car at section %.1f, %.1f m across (the road %.1f m wide), %.1f m off it; %zu boxes, item %d\n",
+                         TrackSections(), at.along, at.across, 2 * half, off, g_boxes.size(), g_item);
+        } else if (s.what == "cars") {
             for (const Car& car : cars)
-                std::fprintf(stderr, "[mk]   car 0x%08X vehicle 0x%08X class 0x%08X number %d at (%.1f %.1f %.1f) boost %.0f/%.0f\n",
+                std::fprintf(stderr, "[mk]   car 0x%08X vehicle 0x%08X class 0x%08X number %d rank %d at (%.1f %.1f %.1f) boost %.0f/%.0f\n",
                              unsigned(car.car), unsigned(car.vehicle), unsigned(car.kind),
-                             int(s8(generated::ReadU8(car.car + kCarNumber))), car.place.x, car.place.y, car.place.z,
-                             F32(car.car + kCarBoost), F32(car.car + kCarBoostSize));
+                             int(s8(generated::ReadU8(car.car + kCarNumber))), car.rank, car.place.x, car.place.y,
+                             car.place.z, F32(car.car + kCarBoost), F32(car.car + kCarBoostSize));
         }
     }
+    if (mode == kBoost && change && !change_was) g_weapon = (g_weapon + 1) % kKinds;
+    if (fire && !fire_was && !me->Crashing()) {
+        const bool back = ControlsHeld(bindings::kL1);
+        if (mode == kItems) {
+            if (g_item >= 0) {
+                Fire(cars, *me, g_item, back);
+                g_item = -1;
+            } else {
+                Notice("NO ITEM", 1.0f);
+            }
+        } else if (Pay(*me, g_weapon)) {
+            Fire(cars, *me, g_weapon, back);
+        } else {
+            Notice("NOT ENOUGH BOOST", 1.0f);
+        }
+    }
+    fire_was = fire;
+    change_was = change;
     Step(c, cars, seconds);
 
     if (g_notice_left > 0.0f) g_notice_left -= seconds;
-    const float size = F32(me->car + kCarBoostSize), boost = F32(me->car + kCarBoost);
-    const bool ready = size > 0.0f && boost + 0.5f >= kCost[g_weapon] * size;
-    Badge(g_notice_left > 0.0f ? g_notice
-                               : std::string("MK ULTRA: ") + kNames[g_weapon] + (ready ? " READY" : " (NO BOOST)"));
+    std::string state;
+    if (mode == kItems) {
+        state = g_item >= 0 ? std::string("MK ULTRA: ") + kNames[g_item] + " SHELL" : std::string("MK ULTRA: NO ITEM");
+    } else {
+        const float size = F32(me->car + kCarBoostSize), boost = F32(me->car + kCarBoost);
+        const bool ready = size > 0.0f && boost + 0.5f >= kCost[g_weapon] * size;
+        state = std::string("MK ULTRA: ") + kNames[g_weapon] + (ready ? " READY" : " (NO BOOST)");
+    }
+    Badge(g_notice_left > 0.0f ? g_notice : state);
 }
 
-/* The race's HUD drawn (controls.cpp, after 0x001A0790): the shots over it,
-   in a batch of their own - begun and ended as the game's are (0x00219CA0
-   sets the 2D's registers, 0x00219D50 sends the batch), the HUD's own being
-   over by then. */
+/* The race's HUD drawn (controls.cpp, after 0x001A0790): the shots and the
+   boxes over the picture (mk_draw.cpp). */
 void MkUltraHud(lifted::Context& c) {
-    static const bool mark = std::getenv("B3_MK_MARK") != nullptr;
-    if (g_shots.empty() && !mark) return;
-    if (!ps2host::SettingOn("mod.mk_ultra", false)) return;
-    Batch batch{c, u32(c.r[28])};
-    const bool usable = batch.Usable();
-    if (kLog) {
-        static int told = 0;
-        if (told < 2) {
-            ++told;
-            std::fprintf(stderr, "[mk] the 2D batch after the HUD: from 0x%08X, at 0x%08X, mode %u: %s\n",
-                         unsigned(generated::ReadU32(batch.gp + kBatchStart)),
-                         unsigned(generated::ReadU32(batch.gp + kBatchNow)),
-                         unsigned(generated::ReadU32(batch.gp + kBatchMode)), usable ? "drawn into" : "not usable");
-        }
+    static const char* const mark = std::getenv("B3_MK_MARK");
+    // (its value: how far above the car's middle - 0, inside it, tests the depth)
+    static const float mark_lift = mark ? std::strtof(mark, nullptr) : 0.0f;
+    if (ModeNow() == kOff) return;
+    std::vector<Thing> things;
+    for (const Shot& s : g_shots) {
+        Thing t;
+        t.model = s.kind == kGreen ? kModelGreen : s.kind == kRed ? kModelRed : kModelBlue;
+        t.place = s.place;
+        t.turn = s.age * 9.0f;
+        things.push_back(t);
     }
-    if (!usable) return;
-    const lifted::Context saved = c;
-    lifted::Call(c, kBatchBegin, 0x001A0790u);
-    c = saved;
-    int drawn = 0;
-    for (const Shot& s : g_shots)
-        if (drawn++ < 8) Ball(batch, s.place, kColour[s.kind]);
+    for (const Box& b : g_boxes) {
+        if (b.hidden > 0 || Length(b.place - g_me) > 350.0f) continue;
+        Thing t;
+        t.model = kModelBox;
+        t.place = b.place;
+        t.turn = float(g_clock) * 1.6f;
+        things.push_back(t);
+    }
     if (mark)
-        for (const Car& car : Cars()) Ball(batch, car.place + Vec{0, 1.5f, 0}, kColour[car.Mine() ? kGreen : kRed]);
-    lifted::Call(c, kBatchEnd, 0x001A0790u);
-    c = saved;
+        for (const Car& car : Cars()) {
+            Thing t;
+            t.model = car.Mine() ? kModelGreen : kModelRed;
+            t.place = car.place + Vec{0, mark_lift, 0};
+            t.turn = float(g_clock) * 2.0f;
+            things.push_back(t);
+        }
+    Draw(c, std::move(things));
 }
 
 // ------------------------------------------------------------ the lobby's side (lan_lobby.cpp)
