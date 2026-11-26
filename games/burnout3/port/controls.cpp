@@ -60,6 +60,7 @@
 bool MenuShowing();                         // mouse.cpp
 unsigned long long RaceWorldCalls();        // widescreen.cpp
 void F_001A0790(lifted::Context& c);        // the race's HUD
+void MkUltraHud(lifted::Context& c);        // mk_ultra.cpp: its shots drawn over it
 
 void OrbitStick(ps2host::HostPadState* pad, bool racing);     // orbit_camera.cpp
 
@@ -119,7 +120,7 @@ using Bindings = bindings::Table;
 
 // The keyboard's defaults, racing and in the menus: the port's keys since
 // its first release.
-constexpr Bindings kKeyboardDefaults = {{VK_BACK, 0, 0, VK_RETURN, VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, '1', '3', 'Q',
+constexpr Bindings kKeyboardDefaults = {{VK_BACK, 0, 'F', VK_RETURN, VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT, '1', '3', 'Q',
                                          'E', 'V', 'C', 'X', 'Z'}};
 constexpr Bindings kControllerAsGame = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}};
 // Racing, both layouts honk on L3 (the left stick pressed: the HORN mod's
@@ -206,6 +207,7 @@ unsigned long long g_hud_calls = 0;
 void RaceHud(lifted::Context& c) {
     ++g_hud_calls;
     F_001A0790(c);
+    MkUltraHud(c);
 }
 
 /* Racing: the race's world went on, and its HUD was drawn, in the last few
@@ -246,6 +248,10 @@ void EndCapture(CaptureState how) {
     g_draining[0] = g_draining[1] = true;
 }
 
+// The DualShock 2 inputs each device holds, racing (ControlsHeld: MK ULTRA's
+// FIRE and CHANGE WEAPON, which the race itself does not read).
+u16 g_held[2] = {0, 0};
+
 bool Focused() { return ps2host::WindowFocused() || ps2host::KeysScripted(); }
 
 /* The keyboard's DualShock 2, each pad read (the host's keyboard mapper). */
@@ -277,6 +283,7 @@ u16 Keyboard() {
         if (out || ps2host::HostKeyDown(VK_ESCAPE)) return 0;
         g_draining[0] = false;
     }
+    g_held[0] = g_racing ? out : 0;
     return out;
 }
 
@@ -353,6 +360,7 @@ void Controller(ps2host::HostPadState* pad) {
         }
     }
     pad->buttons = out;
+    g_held[1] = racing ? out : 0;
     for (int i = 0; i < kInputs; ++i) pad->pressure[i] = pressure[i];
     OrbitStick(pad, racing);    // (the right stick: the camera's, with ORBIT CAMERA on)
     GyroSteer(pad, racing);
@@ -386,6 +394,8 @@ const Action kKeyboardRacing[] = {
     {kStart, "PAUSE", "THE PAUSE MENU"},
     {kCircle, "HORN", "HONKS, THE HEADLIGHTS ON WHILE IT IS HELD"},
     {kR2, "CRASH BREAKER", "IN EVERY MODE WITH ITS MOD ON (PC SETTINGS, MODS)"},
+    {kR3, "FIRE", "MK ULTRA (PC SETTINGS, MODS): FIRES; BEHIND WITH LOOK BACK HELD"},
+    {kSelect, "CHANGE WEAPON", "MK ULTRA: GREEN, RED OR BLUE"},
 };
 const Action kControllerRacing[] = {
     {kCross, "ACCELERATE", "ON A TRIGGER: HOW FAR IT IS PULLED IS HOW FAST"},
@@ -397,6 +407,8 @@ const Action kControllerRacing[] = {
     {kStart, "PAUSE", "THE PAUSE MENU"},
     {kCircle, "HORN", "HONKS, THE HEADLIGHTS ON WHILE IT IS HELD"},
     {kR2, "CRASH BREAKER", "IN EVERY MODE WITH ITS MOD ON (PC SETTINGS, MODS)"},
+    {kR3, "FIRE", "MK ULTRA (PC SETTINGS, MODS): FIRES; BEHIND WITH LOOK BACK HELD"},
+    {kSelect, "CHANGE WEAPON", "MK ULTRA: GREEN, RED OR BLUE"},
 };
 const Action kKeyboardMenus[] = {
     {kCross, "ACCEPT", "CHOOSES WHAT IS HIGHLIGHTED"},
@@ -637,3 +649,8 @@ void RegisterControls() {
 
 /* Whether the racing bindings hold (orbit_camera.cpp's: the camera turned only then). */
 bool ControlsRacing() { return controls::g_racing; }
+
+/* Whether a DualShock 2 input is held, racing, by the keyboard or the controller. */
+bool ControlsHeld(int input) {
+    return controls::g_racing && ((controls::g_held[0] | controls::g_held[1]) >> input & 1) != 0;
+}

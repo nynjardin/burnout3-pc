@@ -879,6 +879,28 @@ void RegisterGraphics() {
 /* widescreen.cpp's SetViewWindow: the camera a view is drawn with, its
    window just given - the view's (the graphics manager's view index then).
    PS2_FX_LOG=1 tells each camera's mapping. */
+/* A place of the race's world on its picture (mk_ultra.cpp: its shots drawn
+   over it): x and y as fractions of the picture, from its top left; how far
+   ahead of the camera it is, in metres; and the picture's height a metre
+   takes there. False behind the camera, or with no camera yet. The
+   RwCamera's view matrix (+0x20: RenderWare's, which takes a world point to
+   the picture's 0-1 once divided by its depth). */
+bool ProjectToPicture(const float* world, float* x, float* y, float* depth, float* per_metre) {
+    const u32 camera = CameraOf(0);
+    if (!camera) return false;
+    float out[3];
+    for (u32 j = 0; j < 3; ++j)
+        out[j] = world[0] * F32(camera + 0x20u + 4u * j) + world[1] * F32(camera + 0x30u + 4u * j) +
+                 world[2] * F32(camera + 0x40u + 4u * j) + F32(camera + 0x50u + 4u * j);
+    const float window_y = F32(camera + 0x6Cu);
+    if (!(out[2] > 0.5f) || !(window_y > 0.0f)) return false;
+    *x = out[0] / out[2];
+    *y = out[1] / out[2];
+    *depth = out[2];
+    *per_metre = 1.0f / (2.0f * window_y * out[2]);
+    return true;
+}
+
 void NoteCamera(u32 camera) {
     const u32 view = generated::ReadU32(0x00667050u) & 1;
     g_cameras[view] = camera;

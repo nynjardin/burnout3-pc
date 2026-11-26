@@ -701,7 +701,8 @@ void SetMod(int on) { ps2host::SetSettingOn(kKey, on != 0); }
 constexpr char kModKph[] = "mod.kph", kModMirror[] = "mod.mirror",
                kModNoTraffic[] = "mod.no_traffic", kModCrashBreaker[] = "mod.crash_breaker",
                kModHeadlights[] = "mod.headlights",
-               kModVerticalSplit[] = "mod.vertical_split", kModDetachParts[] = "mod.detach_parts";
+               kModVerticalSplit[] = "mod.vertical_split", kModDetachParts[] = "mod.detach_parts",
+               kModMkUltra[] = "mod.mk_ultra";
 // ORBIT CAMERA: off unless turned on (orbit_camera.cpp: OrbitCameraOn).
 int OrbitCamera() { return OrbitCameraOn() ? 1 : 0; }
 void SetOrbitCamera(int on) { ps2host::SetSettingOn("mod.orbit_camera", on != 0); }
@@ -773,6 +774,8 @@ const Option kOptions[] = {
      {"OFF", "0.5X", "1X", "1.5X", "2X", "3X"}, 6},
     {Page::kMods, "CRASH BREAKER", "SET OFF IN CRASH MODE ONLY, OR IN EVERY MODE (CONTROLS)",
      Mod<kModCrashBreaker>, SetMod<kModCrashBreaker>, {"CRASH MODE", "ALL MODES"}, 2},
+    {Page::kMods, "MK ULTRA", "SHOTS BETWEEN THE RACE'S CARS, PAID IN BOOST: FIRE AND CHANGE WEAPON (CONTROLS)",
+     Mod<kModMkUltra>, SetMod<kModMkUltra>, {"OFF", "ON"}, 2},
     {Page::kMods, "ORBIT CAMERA", "THE CONTROLLER'S RIGHT STICK TURNS THE CAMERA AROUND YOUR CAR", OrbitCamera,
      SetOrbitCamera, {"OFF", "ON"}, 2},
     {Page::kMods, "ROAD RAGE PARTS", "CRASHED CARS SHED THEIR PARTS IN EVERY MODE, ROAD RAGE TOO",

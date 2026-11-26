@@ -74,6 +74,11 @@
 
 bool LanDebug();                   // lan.cpp: B3_LAN_DEBUG=1
 bool LanAddressByHand();           // lan.cpp: B3_LAN_IP set before the game started
+// mk_ultra.cpp: its messages, passed on by the PC serving the lobby.
+void MkUltraServing(SOCKET s);
+bool MkUltraDatagram(SOCKET s, const char* data, int size, const sockaddr_in& from);
+void MkUltraFollow(u_long ip);
+void MkUltraLeave();
 
 namespace {
 
@@ -90,6 +95,7 @@ constexpr const char kSettingsQuestion[] = "B3LAN?S1", kSettingsAnswer[] = "B3LA
    camera, the speedometer, the pictures) - stay each player's. */
 constexpr const char* kRaceSettings[][2] = {
     {"traffic_density", "1"}, {"mod.no_traffic", "off"}, {"mod.crash_breaker", "off"}, {"mod.mirror", "off"},
+    {"mod.mk_ultra", "off"},
 };
 
 /* This game's race settings, as answered: key=value lines. */
@@ -739,15 +745,18 @@ void Discovery(SOCKET s, std::string address) {
         }
         return std::string(kAnswer) + " " + address;
     };
+    MkUltraServing(s);
     for (;;) {
-        char data[64];
+        char data[256];
         sockaddr_in from{};
         SockLen size = sizeof from;
         const int got = recvfrom(s, data, sizeof data, 0, reinterpret_cast<sockaddr*>(&from), &size);
         if (got < 0) {
             if (WSAGetLastError() == WSAECONNRESET) continue;
+            MkUltraServing(INVALID_SOCKET);
             return;
         }
+        if (MkUltraDatagram(s, data, got, from)) continue;
         if (got == int(sizeof kQuestion - 1) && std::memcmp(data, kQuestion, sizeof kQuestion - 1) == 0) {
             const std::string answer = AnswerFor(from.sin_addr);
             if (!answer.empty())
@@ -889,6 +898,7 @@ std::atomic<unsigned> g_follow{0};
 
 void StopFollowing() {
     ++g_follow;
+    MkUltraLeave();
     ps2host::ClearSessionSettings();
 }
 
@@ -896,6 +906,7 @@ void StopFollowing() {
    follow lasts, and takes them for the session. */
 void FollowHost(u_long ip) {
     const unsigned generation = ++g_follow;
+    MkUltraFollow(ip);
     std::thread([ip, generation] {
         const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (s == INVALID_SOCKET) return;

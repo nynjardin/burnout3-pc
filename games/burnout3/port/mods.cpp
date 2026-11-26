@@ -36,6 +36,7 @@ void OrbitFrame(bool racing);    // orbit_camera.cpp
 bool ControlsRacing();       // controls.cpp
 void ExtraSeriesFrame();     // extra_series.cpp: its cars in the vehicles' list
 int ParticlesLevel();        // graphics.cpp: GRAPHICS' PARTICLES
+void MkUltraFrame(lifted::Context& c);     // mk_ultra.cpp: its shots
 
 namespace {
 
@@ -129,6 +130,7 @@ void Frame(lifted::Context& c) {
             f.set = false;
         }
     }
+    MkUltraFrame(c);
     F_001F43B0(c);
 }
 
