@@ -166,6 +166,61 @@ network list, DNAS, the account), [lan_lobby.cpp](games/burnout3/port/lan_lobby.
 (the lobby and its discovery), [lan_libnet.cpp](games/burnout3/port/lan_libnet.cpp)
 (the race's sockets).
 
+## MK ULTRA: shells and banana peels
+
+PC SETTINGS > MODS > **MK ULTRA** (OFF by default): item boxes across the
+road, and what they give thrown between the race's cars - green, red and
+blue shells, banana peels, a full boost bar. In a LAN race the setting of the
+PC that serves the lobby is everyone's, and every PC needs the same
+executable.
+
+- **FIRE** (PC SETTINGS > CONTROLS): `F` on the keyboard, R1 / RB on a MODERN
+  controller, the right stick's click on a CLASSIC one. The left stick held
+  straight down (LOOK BACK on the keyboard) throws behind.
+- **What a box gives** goes by your place: the leader never gets a red or a
+  blue shell, the last car only red, blue or boost.
+
+### Putting the shells' models in the game
+
+Out of the box the mod draws **plain coloured balls and boxes**: the shells,
+the item box and the banana are another game's art, so they are in no
+release and never committed. With a disc image of your own of *Mario Kart:
+Double Dash!!* (GameCube), the game draws its models instead, made on your
+PC:
+
+1. Have Python 3.10+ (Pillow only for the optional preview picture) and the
+   disc as a plain `.iso` / `.gcm` image (not compressed: no `.rvz`, `.gcz`
+   or `.ciso` - Dolphin converts those back to ISO).
+2. Make the file, from the repository's root:
+
+   ```sh
+   python -I games/burnout3/tools/mk_assets/make.py "<your GameCube image>.iso" mk_ultra_assets.bin
+   ```
+
+   It reads `MRAM.arc` on the disc (`item/item_koura_green.bmd`, `_red`,
+   `_yellow`, `itembox_normal.bmd`, `item_banana.bmd`), prints each model's
+   triangle count, then `wrote mk_ultra_assets.bin`. A third argument
+   (`atlas.png`) also saves the textures as one picture, to look at.
+3. Put **`mk_ultra_assets.bin` beside `pc_settings.ini`** (the folder of
+   `burnout3.exe`), or set `B3_MK_ASSETS` to its path.
+4. Start the game and turn MK ULTRA on. The log says which it found:
+   `[mk] models: <path>`, or `[mk] models: plain ones (no mk_ultra_assets.bin)`.
+
+The models are drawn in the race's own 3D scene, lit as its cars (the
+software renderer keeps the plain shapes; nothing is drawn in splitscreen).
+`B3_MK_PLAIN=1` goes back to the plain shapes without removing the file.
+**Do not share `mk_ultra_assets.bin`**: it holds the other game's art.
+
+A shell's sound is made by the mod. A `mk_shell.wav` (16-bit PCM, mono or
+stereo) beside `pc_settings.ini` replaces its loop.
+
+The code: [mk_ultra.cpp](games/burnout3/port/mk_ultra.cpp) (the items and
+their messages), [mk_track.cpp](games/burnout3/port/mk_track.cpp) (the road),
+[mk_draw.cpp](games/burnout3/port/mk_draw.cpp) (the models),
+[mk_sound.cpp](games/burnout3/port/mk_sound.cpp), and
+[tools/mk_assets](games/burnout3/tools/mk_assets) (the disc's models to
+`mk_ultra_assets.bin`).
+
 ## Texture packs
 
 A texture pack made for PCSX2 (for Burnout 3: Takedown, SLUS-21050) works

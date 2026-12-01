@@ -43,5 +43,5 @@ texture_pack/
 b3 mod pnachs/
 
 # MK ULTRA's optional models, made on the player's PC from a disc of their own
-# (the project's tools/mk_assets): another game's art, never committed.
+# (games/burnout3/tools/mk_assets): another game's art, never committed.
 mk_ultra_assets.bin
