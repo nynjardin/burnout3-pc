@@ -161,6 +161,32 @@ void Crash(lifted::Context& c, const Car& car) {
     c = saved;
 }
 
+/* A takedown, the game's own: VICTIM's car crashed by BY's. The race's mode
+   (the object at *(*0x0051BA88 + 0x1B4)) is told as a collision that is one
+   tells it: the function at +0x64 of its class, (mode, the victim's car, the
+   other's) - a race's 0x003899E0 (the award, BY's boost bar a segment longer
+   and filled), Road Rage's 0x0038C5D0 (that, and its count of takedowns).
+   Before the crash, as the game does (0x0038C360). */
+constexpr u32 kRaceModeAt = 0x0051BA88u, kModeTakedown = 0x64u;
+void Takedown(lifted::Context& c, const Car& victim, const Car& by) {
+    const u32 game = generated::ReadU32(kRaceModeAt);
+    const u32 mode = InRam(game) ? generated::ReadU32(game + 0x1B4u) : 0;
+    const u32 its_class = InRam(mode) ? generated::ReadU32(mode) : 0;
+    const u32 function = InRam(its_class) ? generated::ReadU32(its_class + kModeTakedown) : 0;
+    const bool known = function >= 0x00100000u && function < 0x00480000u && (function & 3u) == 0;
+    if (kLog)
+        std::fprintf(stderr, "[mk]   takedown: car 0x%08X by 0x%08X, mode 0x%08X class 0x%08X function 0x%08X%s\n",
+                     unsigned(victim.car), unsigned(by.car), unsigned(mode), unsigned(its_class), unsigned(function),
+                     known ? "" : " - none counted");
+    if (!known || victim.car == by.car) return;
+    const lifted::Context saved = c;
+    c.r[4] = mode;
+    c.r[5] = victim.car;
+    c.r[6] = by.car;
+    lifted::Call(c, function, 0x001F43B0u);
+    c = saved;
+}
+
 // ------------------------------------------------------------ the traffic
 //
 // The race's collisions (0x0055EF70) keep a body for everything that can be
@@ -248,7 +274,7 @@ bool Wreck(lifted::Context& c, const Civil& civil, Vec push) {
    race number of the car it is after - -1 none), H id (a shot that hit),
    T id x y z dx dy dz (a shot that hit the traffic's vehicle there, going
    that way), B number (an item box taken: gone for a while). */
-constexpr const char kStampText[] = "B3MK4 ";
+constexpr const char kStampText[] = "B3MK5 ";
 constexpr std::size_t kStampSize = sizeof kStampText - 1;
 constexpr unsigned short kPort = 21801;
 
@@ -340,6 +366,7 @@ struct Burst {
     float age = 0;
 };
 std::vector<Burst> g_bursts;    // the hits, a moment each
+std::vector<int> g_taken;       // the cars (their numbers) another PC says this PC's shots hit: its takedowns, at the next step
 constexpr float kCivilHeight = 3.0f;        // metres: a shot under or over a vehicle misses it
 int g_item = -1;                // the item held, -1 none
 u64 g_last_frame = 0;
@@ -565,7 +592,13 @@ void Take(const std::string& line) {
         const u32 id = u32(std::strtoul(line.c_str() + 2, nullptr, 16));
         for (std::size_t i = 0; i < g_shots.size(); ++i)
             if (g_shots[i].id == id) {
-                if (g_shots[i].mine) Notice("HIT!");
+                if (g_shots[i].mine) {
+                    Notice("HIT!");
+                    // (the car hit: its number follows the shot's - a takedown of this PC's player)
+                    int number = -1;
+                    if (std::sscanf(line.c_str() + 2, "%*x %d", &number) == 1 && number >= 0 && g_taken.size() < 8)
+                        g_taken.push_back(number);
+                }
                 g_bursts.push_back({g_shots[i].place});
                 g_shots.erase(g_shots.begin() + i);
                 break;
@@ -747,6 +780,17 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
         if (nearest) Wreck(c, *nearest, t.push);
     }
     g_thrown.clear();
+    // This PC's shots that hit another PC's car: this player's takedowns.
+    for (const int number : g_taken) {
+        const Car* victim = nullptr;
+        const Car* me = nullptr;
+        for (const Car& car : cars) {
+            if (car.number == number) victim = &car;
+            if (car.Mine()) me = &car;
+        }
+        if (victim && me && !victim->Mine()) Takedown(c, *victim, *me);
+    }
+    g_taken.clear();
     if (g_watched_left > 0 && --g_watched_left % 10 == 0) {
         const Vec middle = (Vec3(g_watched_body + kBodyLeast) + Vec3(g_watched_body + kBodyMost)) * 0.5f;
         std::fprintf(stderr, "[mk]   the wreck: body kind %u at (%.1f %.1f %.1f)\n", unsigned(generated::ReadU8(g_watched_body)),
@@ -797,10 +841,14 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
                 std::fprintf(stderr, "[mk] %s %08X hits car 0x%08X (%s) at (%.1f %.1f %.1f), %d bounces\n", kNames[s.kind],
                              unsigned(s.id), unsigned(car.car), car.Mine() ? "this player's" : "an AI's", car.place.x,
                              car.place.y, car.place.z, s.bounces);
+            // An AI's car hit by this player's shot: this player's takedown. (Its own car: a crash, no more.)
+            if (s.mine && !car.Mine())
+                for (const Car& mine : cars)
+                    if (mine.Mine()) Takedown(c, car, mine);
             Crash(c, car);
             g_bursts.push_back({car.place});
-            char text[32];
-            std::snprintf(text, sizeof text, "H %08X", unsigned(s.id));
+            char text[40];
+            std::snprintf(text, sizeof text, "H %08X %d", unsigned(s.id), car.number);
             Send(text);
             Notice(car.Mine() ? std::string(kNames[s.kind]) + ": YOU ARE HIT!" : "HIT!");
             gone = true;
@@ -911,6 +959,7 @@ void MkUltraFrame(lifted::Context& c) {
         if (!on || generated::ReadU32(kCarCount) == 0) {
             g_shots.clear();
             g_thrown.clear();
+            g_taken.clear();
             g_bursts.clear();
             g_boxes.clear();
             g_item = -1;
