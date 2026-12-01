@@ -1,27 +1,26 @@
 /*
- * MK ULTRA (PC SETTINGS > MODS): shots between the race's cars. Three of
- * them:
+ * MK ULTRA (PC SETTINGS > MODS): items thrown between the race's cars,
+ * picked up from item boxes. Four of them:
  *
- *   GREEN  straight on, whatever the road does (behind while LOOK BACK is
- *          held); it bounces off the road's edges, a few times, and hits
- *          whoever is in its way
- *   RED    along the road after the car ahead; the traffic in its way
- *          takes it
- *   BLUE   over the road and its traffic after the race's leader; the
- *          leader's own goes a green one's way
+ *   GREEN   a shell straight on, whatever the road does; it bounces off the
+ *           road's edges, a few times, and hits whoever is in its way - the
+ *           car that fired it too
+ *   RED     a shell along the road after the car ahead; the traffic in its
+ *           way takes it; it turns no more over its last metres
+ *   BLUE    a shell over the road and its traffic after the race's leader;
+ *           the leader's own goes a green one's way
+ *   BANANA  thrown 10 m, to lie on the road: the car that drives over it
+ *           crashes; a shell that meets it ends with it
  *
- * and two ways to have one, or both at once, the mod's setting
- * ("mod.mk_ultra": "on", "items", "both"):
+ * each thrown behind while LOOK BACK is held (a red one then after nobody;
+ * a blue one always ahead).
  *
- *   BOOST  paid for in boost - a quarter of the bar, half, the whole - the
- *          shot chosen with CHANGE WEAPON
- *   ITEMS  picked up: rows of item boxes across the road, all the way
- *          round; driving through one gives a shot, by the car's rank (the
- *          leader mostly green ones, the last more red and blue), one held
- *          at a time
- *
- * both let go with FIRE (controls.cpp: Select and R3 of the DualShock 2 the
- * game reads, which the race itself does not use).
+ * Rows of item boxes across the road, all the way round; driving through
+ * one gives an item by the car's rank (Roll: the leader green shells and
+ * bananas, never a red or a blue one; the further back, the more red ones;
+ * a blue one only for the last), one held at a time and drawn over the car -
+ * or fills the boost bar. Let go with FIRE (controls.cpp: R3 of the
+ * DualShock 2 the game reads, which the race itself does not use).
  *
  * A shot is not an object of the game's: each PC of the race follows every
  * shot itself, from the message that fired it (its place, its heading, the
@@ -57,9 +56,10 @@
  * B3_MK_LOG=1 logs every shot; B3_MK_MARK=H draws a shell H metres over
  * every car, B3_MK_ROAD=1 one on each edge of the road ahead (the drawing's
  * tests); B3_MK_TEST=FRAME:WHAT,... does at a frame what a player would
- * (green, red, blue, back, side: fired; hold_green, hold_red, hold_blue: that
- * item held; fire: FIRE pressed; self: this car crashed; boost, empty: the
- * bar; cars, road, lights: logged) - a scripted run's; +FRAME counts from the
+ * (green, red, blue, back, side, red_back, banana, banana_back: thrown;
+ * hold_green, hold_red, hold_blue, hold_banana: that item held; fire: FIRE
+ * pressed; self: this car crashed; boost, empty: the bar; cars, road, lights,
+ * roll: logged) - a scripted run's; +FRAME counts from the
  * race's first frame.
  */
 
@@ -90,13 +90,12 @@ using namespace mk;
 
 const bool kLog = std::getenv("B3_MK_LOG") != nullptr;
 
-/* The mod's setting: off, shots paid in boost, picked up from boxes, or
-   both (the item held first; without one, a shot paid in boost). */
-enum Mode { kOff, kBoost, kItems, kBoth };
+/* The mod's setting: off or on (an older file's "items", "both", "boost": on). */
+enum Mode { kOff, kOn };
 Mode ModeNow() {
     if (std::getenv("PS2HOST_MODS_OFF")) return kOff;
     const std::string v = ps2host::Setting("mod.mk_ultra", "off");
-    return v == "both" ? kBoth : v == "items" ? kItems : (v == "on" || v == "boost") ? kBoost : kOff;
+    return v == "on" || v == "items" || v == "both" || v == "boost" ? kOn : kOff;
 }
 
 // ------------------------------------------------------------ the game's memory
@@ -247,7 +246,7 @@ bool Wreck(lifted::Context& c, const Civil& civil, Vec push) {
    race number of the car it is after - -1 none), H id (a shot that hit),
    T id x y z dx dy dz (a shot that hit the traffic's vehicle there, going
    that way), B number (an item box taken: gone for a while). */
-constexpr const char kStampText[] = "B3MK3 ";
+constexpr const char kStampText[] = "B3MK4 ";
 constexpr std::size_t kStampSize = sizeof kStampText - 1;
 constexpr unsigned short kPort = 21801;
 
@@ -289,11 +288,14 @@ std::vector<std::string> Received() {
 
 // ------------------------------------------------------------ the shots
 
-enum Kind { kGreen, kRed, kBlue, kKinds };
-const char* const kNames[kKinds] = {"GREEN", "RED", "BLUE"};
-constexpr float kCost[kKinds] = {0.25f, 0.5f, 1.0f};        // of the boost bar's size (BOOST)
-constexpr float kLife[kKinds] = {14.0f, 20.0f, 40.0f};       // seconds
-constexpr int kBounces = 8;                                  // a green one's, off the road's edges
+enum Kind { kGreen, kRed, kBlue, kBanana, kKinds, kBoostItem = kKinds };     // (kBoostItem: a box's, never held)
+const char* const kNames[kKinds] = {"GREEN SHELL", "RED SHELL", "BLUE SHELL", "BANANA"};
+constexpr int kModelOf[kKinds] = {kModelGreen, kModelRed, kModelBlue, kModelBanana};
+constexpr float kLife[kKinds] = {14.0f, 20.0f, 40.0f, 60.0f};    // seconds
+constexpr int kBounces = 5;                                  // a shell's, off the road's edges
+constexpr float kThrow = 10.0f, kThrowTime = 0.4f;           // a banana's: metres from the car, seconds in the air
+constexpr float kGlance = 0.2f;                              // (the sine of 12 degrees) into an edge less than this: no bounce
+constexpr float kBananaReach = 1.2f;                         // metres: a shell this near a banana ends with it
 constexpr float kCarLong = 2.3f, kCarWide = 1.0f;            // metres: half a car, lengthways and sideways
 constexpr float kCivilWide = 1.25f;                          // half the widest of the traffic's vehicles
 constexpr float kShell = 0.5f;                               // a shot's own reach
@@ -313,6 +315,9 @@ struct Shot {
     float speed = 0, age = 0;
     bool mine = false;          // fired here: this PC decides for the AI's cars
     bool chasing = false;
+    bool dead = false;          // (ended by another shot's step: gone at its own)
+    Vec from;                   // a banana's: where it was thrown from
+    bool Lying() const { return kind == kBanana && age >= kThrowTime; }
     int after = -1;             // the car it is after: its number in the race (the same on every PC)
     Vec target;                 // where that car was last seen
     // On the road (mk_track.cpp): where, and how fast along and across it.
@@ -332,8 +337,7 @@ struct Burst {
 };
 std::vector<Burst> g_bursts;    // the hits, a moment each
 constexpr float kCivilHeight = 3.0f;        // metres: a shot under or over a vehicle misses it
-int g_weapon = kGreen;          // BOOST: the shot chosen
-int g_item = -1;                // ITEMS: the shot held, -1 none
+int g_item = -1;                // the item held, -1 none
 u64 g_last_frame = 0;
 double g_clock = 0;             // seconds of race, for what turns
 std::string g_notice;
@@ -379,8 +383,10 @@ void OnRoad(Shot& s) {
 
 std::string Line(const Shot& s) {
     char text[200];
-    std::snprintf(text, sizeof text, "F %08X %d %.2f %.2f %.2f %.4f %.4f %.4f %.1f %d", unsigned(s.id), s.kind, s.place.x,
-                  s.place.y, s.place.z, s.heading.x, s.heading.y, s.heading.z, s.speed, s.chasing ? s.after : -1);
+    // (a banana: where it lands)
+    const Vec at = s.kind == kBanana ? s.target : s.place;
+    std::snprintf(text, sizeof text, "F %08X %d %.2f %.2f %.2f %.4f %.4f %.4f %.1f %d", unsigned(s.id), s.kind, at.x, at.y,
+                  at.z, s.heading.x, s.heading.y, s.heading.z, s.speed, s.chasing ? s.after : -1);
     return text;
 }
 
@@ -414,7 +420,8 @@ int Ahead(const std::vector<Car>& cars, const Car& me) {
     return best;
 }
 
-/* This PC's player fires KIND (BACK: a green one behind). */
+/* This PC's player fires KIND (BACK: behind - a shell then after nobody; a
+   blue one always ahead). */
 void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
     static u32 seed = u32(std::chrono::steady_clock::now().time_since_epoch().count()) | 1u;
     seed = seed * 1664525u + 1013904223u;
@@ -422,14 +429,31 @@ void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
     s.id = seed;
     s.kind = kind;
     s.mine = true;
-    const Vec at = Unit(Flat(me.at)) * (back && kind == kGreen ? -1.0f : 1.0f);
+    const bool behind = back && kind != kBlue;
+    const Vec at = Unit(Flat(me.at)) * (behind ? -1.0f : 1.0f);
     s.place = me.place + at * kMuzzle;
     s.heading = at;
     const float along = std::max(0.0f, Dot(me.velocity, at));
+    if (kind == kBanana) {
+        // Thrown to lie on the road: behind the car, or ahead of where the car will be.
+        s.speed = 1.0f;
+        s.from = me.place;
+        s.target = me.place + at * (kThrow + (behind ? 0.0f : along * kThrowTime));
+        float off = 0;
+        const RoadPlace road = TrackLocate(s.target, -1, &off);
+        if (TrackSections() && off < 10.0f) s.target.y = TrackWorld(road).y;
+        s.place = s.from;
+        g_shots.push_back(s);
+        Send(Line(s));
+        if (kLog)
+            std::fprintf(stderr, "[mk] thrown BANANA %08X to (%.1f %.1f %.1f)\n", unsigned(s.id), s.target.x, s.target.y,
+                         s.target.z);
+        return;
+    }
     s.speed = kind == kGreen ? std::max(along + 45.0f, 70.0f) : kind == kRed ? std::max(along + 30.0f, 80.0f)
                                                                            : std::max(along + 50.0f, 110.0f);
     // (the leader's own blue one is after nobody: a green one's way)
-    const int after = kind == kRed ? Ahead(cars, me) : kind == kBlue && me.rank != 1 ? Leader(cars, me) : -1;
+    const int after = behind ? -1 : kind == kRed ? Ahead(cars, me) : kind == kBlue && me.rank != 1 ? Leader(cars, me) : -1;
     if (after >= 0) {
         s.chasing = true;
         s.after = cars[after].number;
@@ -442,15 +466,6 @@ void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
         std::fprintf(stderr, "[mk] fired %s %08X at (%.1f %.1f %.1f) heading (%.2f %.2f) speed %.0f%s%s\n", kNames[kind],
                      unsigned(s.id), s.place.x, s.place.y, s.place.z, s.heading.x, s.heading.z, s.speed,
                      s.chasing ? ", after a car" : "", s.on_road ? ", on the road" : "");
-}
-
-/* BOOST: the shot paid for; false without the boost for it. */
-bool Pay(const Car& me, int kind) {
-    const float size = F32(me.car + kCarBoostSize), boost = F32(me.car + kCarBoost);
-    const float cost = kCost[kind] * size;
-    if (!(size > 0.0f) || boost + 0.5f < cost) return false;
-    WriteF32(me.car + kCarBoost, std::max(0.0f, boost - cost));
-    return true;
 }
 
 // ------------------------------------------------------------ the item boxes
@@ -482,15 +497,29 @@ void PlaceBoxes() {
     if (kLog) std::fprintf(stderr, "[mk] %zu item boxes in %d rows\n", g_boxes.size(), rows);
 }
 
-/* The shot a box gives a car of RANK among CARS: the leader mostly green
-   ones, the last more red and blue. */
+/* What a box gives a car of RANK among CARS. The leader: green shells
+   mostly, bananas, boost - never a red or a blue one. The others: the
+   further back, the more red ones; a blue one only for the last. */
 int Roll(int rank, int cars) {
     static u32 seed = u32(std::chrono::steady_clock::now().time_since_epoch().count()) * 2654435761u | 1u;
     seed = seed * 1664525u + 1013904223u;
-    const float back = cars > 1 ? std::clamp(float(rank - 1) / float(cars - 1), 0.0f, 1.0f) : 0.5f;
-    const float green = 70.0f - 40.0f * back, red = 25.0f + 20.0f * back, blue = rank <= 1 ? 0.0f : 5.0f + 20.0f * back;
-    const float roll = float(seed >> 8) / float(1u << 24) * (green + red + blue);
-    return roll < green ? kGreen : roll < green + red ? kRed : kBlue;
+    const bool first = rank <= 1, last = cars > 1 && rank >= cars;
+    const float back = cars > 1 ? std::clamp(float(rank - 1) / float(cars - 1), 0.0f, 1.0f) : 0.0f;
+    const float weight[kKinds + 1] = {
+        first ? 55.0f : 40.0f - 15.0f * back,       // green
+        first ? 0.0f : 10.0f + 35.0f * back,        // red
+        last && !first ? 20.0f : 0.0f,              // blue
+        first ? 30.0f : 20.0f - 10.0f * back,       // banana
+        15.0f,                                      // boost
+    };
+    float all = 0;
+    for (const float w : weight) all += w;
+    float roll = float(seed >> 8) / float(1u << 24) * all;
+    for (int k = 0; k < kKinds; ++k) {
+        if (roll < weight[k]) return k;
+        roll -= weight[k];
+    }
+    return kBoostItem;
 }
 
 /* A line from another PC. */
@@ -508,7 +537,13 @@ void Take(const std::string& line) {
         s.target = s.place;
         for (const Shot& known : g_shots)
             if (known.id == s.id) return;
-        OnRoad(s);
+        if (s.kind == kBanana) {
+            s.chasing = false;
+            s.from = s.target - s.heading * kThrow;
+            s.place = s.from;
+        } else {
+            OnRoad(s);
+        }
         if (g_shots.size() < 64) g_shots.push_back(s);
         if (kLog) std::fprintf(stderr, "[mk] another player's %s %08X\n", kNames[s.kind], id);
     } else if (line.rfind("H ", 0) == 0) {
@@ -533,6 +568,18 @@ void Take(const std::string& line) {
             }
         if (g_thrown.size() < 16) g_thrown.push_back(t);
         g_bursts.push_back({t.place});
+    } else if (line.rfind("X ", 0) == 0) {
+        // A shell and a banana that met.
+        unsigned shell = 0, banana = 0;
+        if (std::sscanf(line.c_str(), "X %x %x", &shell, &banana) != 2) return;
+        for (std::size_t i = 0; i < g_shots.size();) {
+            if (g_shots[i].id == shell || g_shots[i].id == banana) {
+                if (g_shots[i].id == banana) g_bursts.push_back({g_shots[i].place});
+                g_shots.erase(g_shots.begin() + i);
+            } else {
+                ++i;
+            }
+        }
     } else if (line.rfind("B ", 0) == 0) {
         const unsigned long box = std::strtoul(line.c_str() + 2, nullptr, 10);
         if (box < g_boxes.size()) g_boxes[box].hidden = kBoxBack;
@@ -544,6 +591,14 @@ void Take(const std::string& line) {
 bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) {
     s.age += seconds;
     if (s.age > kLife[s.kind]) return false;
+    *after_out = -1;
+    if (s.kind == kBanana) {
+        // Through the air, then where it fell.
+        const float t = std::min(1.0f, s.age / kThrowTime);
+        s.place = s.from + (s.target - s.from) * t;
+        s.place.y += 2.0f * std::sin(3.1415927f * t);
+        return true;
+    }
     int after = -1;
     if (s.chasing) {
         // The car it is after, as this PC sees it.
@@ -568,7 +623,8 @@ bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) 
     if (s.on_road && !s.chasing) {
         // After nobody: straight on, whatever the road does, and off its edges.
         s.heading = Unit(Flat(s.heading));
-        const Vec next = s.place + s.heading * (s.speed * seconds);
+        // (its place its own: the road says only how far across it is, and how high)
+        Vec next = s.place + s.heading * (s.speed * seconds);
         RoadPlace to = TrackLocate(next, s.road.along);
         Vec across;
         float half = 0;
@@ -576,14 +632,19 @@ bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) 
         const float room = std::max(0.2f, half - kEdge);
         if (std::fabs(to.across) > room) {
             const float out = Dot(s.heading, across);
-            to.across = to.across > 0 ? room : -room;
+            const float over = to.across - (to.across > 0 ? room : -room);
+            next = next - across * over;
+            to.across -= over;
             if ((out > 0) == (to.across > 0)) {
-                s.heading = Unit(Flat(s.heading - across * (2.0f * out)));
-                if (++s.bounces > kBounces) return false;
+                // Off the edge - or, barely into it (a bend's outer edge), along it: no bounce counted.
+                const bool glancing = std::fabs(out) < kGlance;
+                s.heading = Unit(Flat(s.heading - across * ((glancing ? 1.0f : 2.0f) * out)));
+                if (!glancing && ++s.bounces > kBounces) return false;
             }
         }
         s.road = to;
-        s.place = TrackWorld(to);
+        next.y = TrackWorld(to).y;
+        s.place = next;
         return true;
     }
     if (s.on_road && !close) {
@@ -680,13 +741,33 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
         Shot& s = g_shots[i];
         const Vec before = s.place;
         int after = -1;
-        bool gone = !Move(s, cars, seconds, &after);
+        bool gone = s.dead || !Move(s, cars, seconds, &after);
+        // A shell that meets a banana ends with it: the PC that fired the shell decides, and tells the others.
+        if (!gone && s.mine && s.kind != kBanana) {
+            for (Shot& banana : g_shots) {
+                if (!banana.Lying() || banana.dead) continue;
+                const Vec step = s.place - before, to = banana.place - before;
+                const float length2 = Dot(Flat(step), Flat(step));
+                const float t = length2 > 1e-6f ? std::clamp(Dot(Flat(to), Flat(step)) / length2, 0.0f, 1.0f) : 0.0f;
+                const Vec closest = before + step * t;
+                if (Length(Flat(banana.place - closest)) > kBananaReach || std::fabs(banana.place.y - closest.y) > 2.0f)
+                    continue;
+                char text[48];
+                std::snprintf(text, sizeof text, "X %08X %08X", unsigned(s.id), unsigned(banana.id));
+                Send(text);
+                if (kLog) std::fprintf(stderr, "[mk] %s %08X meets banana %08X\n", kNames[s.kind], unsigned(s.id), unsigned(banana.id));
+                g_bursts.push_back({banana.place});
+                banana.dead = true;
+                gone = true;
+                break;
+            }
+        }
         for (const Car& car : cars) {
             if (gone) break;
             const bool decides = car.Mine() || (car.Ai() && s.mine);
             // Its own car: only a shot after nobody, once it has left.
             if (car.Mine() && s.mine && (s.chasing || s.age < 2.0f)) continue;
-            if (s.age < kSafe) continue;
+            if (s.age < kSafe || (s.kind == kBanana && !s.Lying())) continue;
             if (s.chasing && after >= 0 && cars[after].car != car.car) continue;
             // The step's segment against the car's middle.
             const Vec step = s.place - before, to = car.place - before;
@@ -694,7 +775,7 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             const float t = length2 > 1e-6f ? std::clamp(Dot(Flat(to), Flat(step)) / length2, 0.0f, 1.0f) : 0.0f;
             const Vec closest = before + step * t;
             const float flat = Length(Flat(car.place - closest)), height = std::fabs(car.place.y - closest.y);
-            if (car.Mine() && flat < 90.0f && Dot(s.heading, car.place - s.place) > 0.0f) incoming = true;
+            if (car.Mine() && s.kind != kBanana && flat < 90.0f && Dot(s.heading, car.place - s.place) > 0.0f) incoming = true;
             if (height > kHitHeight || !decides || car.Crashing()) continue;
             if (!Through(before, s.place, car.place, car.at, kCarLong + kShell, kCarWide + kShell)) continue;
             if (kLog)
@@ -706,12 +787,12 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             char text[32];
             std::snprintf(text, sizeof text, "H %08X", unsigned(s.id));
             Send(text);
-            Notice(car.Mine() ? std::string(kNames[s.kind]) + " SHELL: YOU ARE HIT!" : "HIT!");
+            Notice(car.Mine() ? std::string(kNames[s.kind]) + ": YOU ARE HIT!" : "HIT!");
             gone = true;
         }
         // The traffic: the PC that fired decides, and tells the others.
         // (A blue one after the leader goes over it.)
-        if (!gone && s.mine && s.age >= kSafe && !(s.kind == kBlue && s.chasing)) {
+        if (!gone && s.mine && s.age >= kSafe && s.kind != kBanana && !(s.kind == kBlue && s.chasing)) {
             // The traffic drives the road's way: each vehicle a box that way, from its box in the world.
             Vec way = s.heading;
             if (s.on_road) TrackWorld(s.road, &way);
@@ -835,12 +916,7 @@ void MkUltraFrame(lifted::Context& c) {
     }
     // The road (read once it is there), and the boxes on it.
     const bool road = TrackRead();
-    const bool items = mode == kItems || mode == kBoth, paid = mode == kBoost || mode == kBoth;
-    if (items && road && g_boxes.empty()) PlaceBoxes();
-    if (!items) {
-        g_boxes.clear();
-        g_item = -1;
-    }
+    if (road && g_boxes.empty()) PlaceBoxes();
     g_me = me->place;
     g_clock += seconds;
     for (const std::string& line : lines) Take(line);
@@ -855,14 +931,22 @@ void MkUltraFrame(lifted::Context& c) {
         if (g_item >= 0 || me->Crashing()) continue;
         if (Length(Flat(b.place - me->place)) > kBoxReach || std::fabs(b.place.y - me->place.y) > 3.5f) continue;
         b.hidden = kBoxBack;
-        g_item = Roll(me->rank, int(cars.size()));
+        const int got = Roll(me->rank, int(cars.size()));
         Send("B " + std::to_string(i));
-        if (kLog) std::fprintf(stderr, "[mk] box %zu: a %s shell (rank %d of %zu)\n", i, kNames[g_item], me->rank, cars.size());
+        if (kLog)
+            std::fprintf(stderr, "[mk] box %zu: %s (rank %d of %zu)\n", i, got == kBoostItem ? "BOOST" : kNames[got], me->rank,
+                         cars.size());
+        if (got == kBoostItem) {
+            // Not held: the boost bar filled.
+            WriteF32(me->car + kCarBoost, F32(me->car + kCarBoostSize));
+            Notice("BOOST!", 1.5f);
+        } else {
+            g_item = got;
+        }
     }
 
-    static bool fire_was = false, change_was = false;
+    static bool fire_was = false;
     bool fire = ControlsHeld(bindings::kR3);
-    const bool change = ControlsHeld(bindings::kSelect);
     for (Scripted& s : Script()) {
         if (s.done || frame < s.frame + (s.from_race ? g_race_from : 0)) continue;
         s.done = true;
@@ -881,6 +965,20 @@ void MkUltraFrame(lifted::Context& c) {
         else if (s.what == "hold_green") g_item = kGreen;
         else if (s.what == "hold_red") g_item = kRed;
         else if (s.what == "hold_blue") g_item = kBlue;
+        else if (s.what == "hold_banana") g_item = kBanana;
+        else if (s.what == "banana") Fire(cars, *me, kBanana, false);
+        else if (s.what == "banana_back") Fire(cars, *me, kBanana, true);
+        else if (s.what == "red_back") Fire(cars, *me, kRed, true);
+        else if (s.what == "roll") {
+            // (what the boxes give at each rank, of 1000)
+            const int n = int(cars.size());
+            for (int rank = 1; rank <= n; ++rank) {
+                int got[kKinds + 1] = {};
+                for (int k = 0; k < 1000; ++k) ++got[Roll(rank, n)];
+                std::fprintf(stderr, "[mk]   rank %d of %d: green %d, red %d, blue %d, banana %d, boost %d\n", rank, n, got[0],
+                             got[1], got[2], got[3], got[4]);
+            }
+        }
         else if (s.what == "fire") { fire = true; fire_was = false; }
         else if (s.what == "lights") mk::LogLights(40);
         else if (s.what == "self") Crash(c, *me);
@@ -901,33 +999,20 @@ void MkUltraFrame(lifted::Context& c) {
                              car.place.z, F32(car.car + kCarBoost), F32(car.car + kCarBoostSize));
         }
     }
-    if (paid && change && !change_was) g_weapon = (g_weapon + 1) % kKinds;
     if (fire && !fire_was && !me->Crashing()) {
         const bool back = ControlsHeld(bindings::kL1);
-        if (items && g_item >= 0) {
+        if (g_item >= 0) {
             Fire(cars, *me, g_item, back);
             g_item = -1;
-        } else if (!paid) {
-            Notice("NO ITEM", 1.0f);
-        } else if (Pay(*me, g_weapon)) {
-            Fire(cars, *me, g_weapon, back);
         } else {
-            Notice("NOT ENOUGH BOOST", 1.0f);
+            Notice("NO ITEM", 1.0f);
         }
     }
     fire_was = fire;
-    change_was = change;
     Step(c, cars, seconds);
 
     if (g_notice_left > 0.0f) g_notice_left -= seconds;
-    std::string state;
-    if (items && (g_item >= 0 || !paid)) {
-        state = g_item >= 0 ? std::string("MK ULTRA: ") + kNames[g_item] + " SHELL" : std::string("MK ULTRA: NO ITEM");
-    } else {
-        const float size = F32(me->car + kCarBoostSize), boost = F32(me->car + kCarBoost);
-        const bool ready = size > 0.0f && boost + 0.5f >= kCost[g_weapon] * size;
-        state = std::string("MK ULTRA: ") + kNames[g_weapon] + (ready ? " READY" : " (NO BOOST)");
-    }
+    const std::string state = std::string("MK ULTRA: ") + (g_item >= 0 ? kNames[g_item] : "NO ITEM");
     Badge(g_notice_left > 0.0f ? g_notice : state);
 }
 
@@ -943,9 +1028,10 @@ void MkUltraScene(lifted::Context& c) {
     if (ModeNow() != kOff && g_race_from) {
         for (const Shot& s : g_shots) {
             Thing t;
-            t.model = s.kind == kGreen ? kModelGreen : s.kind == kRed ? kModelRed : kModelBlue;
+            t.model = kModelOf[s.kind];
             t.place = s.place;
-            t.turn = s.age * 9.0f;
+            // (a shell spins; a banana tumbles through the air, then lies still)
+            t.turn = s.kind != kBanana ? s.age * 9.0f : s.Lying() ? float(s.id & 7u) : s.age * 12.0f;
             things.push_back(t);
         }
         for (const Burst& b : g_bursts) {
@@ -965,7 +1051,7 @@ void MkUltraScene(lifted::Context& c) {
             for (const Car& car : Cars())
                 if (car.Mine()) {
                     Thing held;
-                    held.model = g_item == kGreen ? kModelGreen : g_item == kRed ? kModelRed : kModelBlue;
+                    held.model = kModelOf[g_item];
                     held.place = car.place + Vec{0, 1.9f, 0};
                     held.turn = float(g_clock) * 2.5f;
                     held.size = 0.4f;

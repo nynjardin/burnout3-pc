@@ -703,11 +703,11 @@ constexpr char kModKph[] = "mod.kph", kModMirror[] = "mod.mirror",
                kModHeadlights[] = "mod.headlights",
                kModVerticalSplit[] = "mod.vertical_split", kModDetachParts[] = "mod.detach_parts",
                kModMkUltra[] = "mod.mk_ultra";
-// MK ULTRA (mk_ultra.cpp): off, its shots paid in boost ("on"), picked up, or both.
-const char* const kMkUltraModes[] = {"off", "on", "items", "both"};
+// MK ULTRA (mk_ultra.cpp): off or on (an older file's "items", "both", "boost": on).
+const char* const kMkUltraModes[] = {"off", "on"};
 int MkUltra() {
     const std::string v = ps2host::Setting(kModMkUltra, "off");
-    return v == "both" ? 3 : v == "items" ? 2 : (v == "on" || v == "boost") ? 1 : 0;
+    return v == "on" || v == "items" || v == "both" || v == "boost" ? 1 : 0;
 }
 void SetMkUltra(int which) { ps2host::SetSetting(kModMkUltra, kMkUltraModes[which]); }
 // ORBIT CAMERA: off unless turned on (orbit_camera.cpp: OrbitCameraOn).
@@ -781,8 +781,8 @@ const Option kOptions[] = {
      {"OFF", "0.5X", "1X", "1.5X", "2X", "3X"}, 6},
     {Page::kMods, "CRASH BREAKER", "SET OFF IN CRASH MODE ONLY, OR IN EVERY MODE (CONTROLS)",
      Mod<kModCrashBreaker>, SetMod<kModCrashBreaker>, {"CRASH MODE", "ALL MODES"}, 2},
-    {Page::kMods, "MK ULTRA", "SHELLS BETWEEN THE RACE'S CARS: PAID IN BOOST, PICKED UP FROM ITEM BOXES, OR BOTH",
-     MkUltra, SetMkUltra, {"OFF", "BOOST", "ITEMS", "BOTH"}, 4},
+    {Page::kMods, "MK ULTRA", "SHELLS AND BANANA PEELS BETWEEN THE RACE'S CARS, PICKED UP FROM ITEM BOXES",
+     MkUltra, SetMkUltra, {"OFF", "ON"}, 2},
     {Page::kMods, "ORBIT CAMERA", "THE CONTROLLER'S RIGHT STICK TURNS THE CAMERA AROUND YOUR CAR", OrbitCamera,
      SetOrbitCamera, {"OFF", "ON"}, 2},
     {Page::kMods, "ROAD RAGE PARTS", "CRASHED CARS SHED THEIR PARTS IN EVERY MODE, ROAD RAGE TOO",

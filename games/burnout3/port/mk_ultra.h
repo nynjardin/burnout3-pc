@@ -72,7 +72,7 @@ float TrackAhead(float a, float b);
 // ------------------------------------------------------------ the drawing (mk_draw.cpp)
 
 /* (kModels: those of the models' file; the burst is the drawing's own) */
-enum Model { kModelGreen, kModelRed, kModelBlue, kModelBox, kModels, kModelBurst = kModels, kShapes };
+enum Model { kModelGreen, kModelRed, kModelBlue, kModelBox, kModelBanana, kModels, kModelBurst = kModels, kShapes };
 
 /* Something to draw: a model at a place of the world, tilted about its
    right by `tilt` then turned about the upright by `turn` (radians), `size`

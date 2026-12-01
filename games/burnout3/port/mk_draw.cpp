@@ -290,7 +290,7 @@ void ReadModels() {
         const std::size_t slash = path.find_last_of("/\\");
         path = (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + "mk_ultra_assets.bin";
     }
-    static const char* const kNames[kModels] = {"green", "red", "blue", "box"};
+    static const char* const kNames[kModels] = {"green", "red", "blue", "box", "banana"};
     bool read = false;
     // (no host textures under the software GS)
     std::FILE* f = std::getenv("B3_MK_PLAIN") || !ps2host::GpuPrimary() ? nullptr : std::fopen(path.c_str(), "rb");
@@ -334,7 +334,8 @@ void ReadModels() {
                 if (std::strcmp(name, kNames[k]) == 0) shapes[k] = std::move(shape);
         }
         std::fclose(f);
-        for (const Shape& s : shapes) whole = whole && !s.parts.empty();
+        // (a file made before the banana has none: a plain one then)
+        for (int k = 0; k < kModels; ++k) whole = whole && (k == kModelBanana || !shapes[k].parts.empty());
         if (whole) {
             read = true;
             for (int k = 0; k < kModels; ++k) g_models[k] = std::move(shapes[k]);
@@ -354,6 +355,7 @@ void ReadModels() {
         for (int k = 0; k < 3; ++k) g_models[k] = PlainBall(kPlain[k], 0.6f, 0.6f);
         g_models[kModelBox] = PlainBox(0.8f);
     }
+    if (g_models[kModelBanana].parts.empty()) g_models[kModelBanana] = PlainBall(0x28D2F0u, 0.4f, 0.4f);
     // A hit's burst: a ball of light, added to the picture.
     g_models[kModelBurst] = PlainBall(0x2896FFu, 1.0f, 0.0f);
     for (Part& p : g_models[kModelBurst].parts) {
