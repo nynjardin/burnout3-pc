@@ -255,6 +255,7 @@ void EndCapture(CaptureState how) {
 // The DualShock 2 inputs each device holds, racing (ControlsHeld: MK ULTRA's
 // FIRE and CHANGE WEAPON, which the race itself does not read).
 u16 g_held[2] = {0, 0};
+bool g_stick_back = false;      // racing, the controller's left stick held straight down (MK ULTRA: thrown behind)
 
 bool Focused() { return ps2host::WindowFocused() || ps2host::KeysScripted(); }
 
@@ -366,6 +367,11 @@ void Controller(ps2host::HostPadState* pad) {
     pad->buttons = out;
     g_held[1] = racing ? out : 0;
     for (int i = 0; i < kInputs; ++i) pad->pressure[i] = pressure[i];
+    {
+        // The left stick straight down, 25 degrees either side: not down and left, nor down and right.
+        const float x = (float(pad->sticks[2]) - 128.0f) / 127.0f, y = (float(pad->sticks[3]) - 128.0f) / 127.0f;
+        g_stick_back = racing && y > 0.6f && std::fabs(x) < 0.47f * y;
+    }
     OrbitStick(pad, racing);    // (the right stick: the camera's, with ORBIT CAMERA on)
     GyroSteer(pad, racing);
 }
@@ -398,7 +404,7 @@ const Action kKeyboardRacing[] = {
     {kStart, "PAUSE", "THE PAUSE MENU"},
     {kCircle, "HORN", "HONKS, THE HEADLIGHTS ON WHILE IT IS HELD"},
     {kR2, "CRASH BREAKER", "IN EVERY MODE WITH ITS MOD ON (PC SETTINGS, MODS)"},
-    {kR3, "FIRE", "MK ULTRA (PC SETTINGS, MODS): FIRES; BEHIND WITH LOOK BACK HELD"},
+    {kR3, "FIRE", "MK ULTRA (PC SETTINGS, MODS): THROWS YOUR ITEM; BEHIND WITH THE STICK HELD DOWN"},
     {kSelect, "CHANGE WEAPON", "MK ULTRA: GREEN, RED OR BLUE"},
 };
 const Action kControllerRacing[] = {
@@ -411,7 +417,7 @@ const Action kControllerRacing[] = {
     {kStart, "PAUSE", "THE PAUSE MENU"},
     {kCircle, "HORN", "HONKS, THE HEADLIGHTS ON WHILE IT IS HELD"},
     {kR2, "CRASH BREAKER", "IN EVERY MODE WITH ITS MOD ON (PC SETTINGS, MODS)"},
-    {kR3, "FIRE", "MK ULTRA (PC SETTINGS, MODS): FIRES; BEHIND WITH LOOK BACK HELD"},
+    {kR3, "FIRE", "MK ULTRA (PC SETTINGS, MODS): THROWS YOUR ITEM; BEHIND WITH THE STICK HELD DOWN"},
     {kSelect, "CHANGE WEAPON", "MK ULTRA: GREEN, RED OR BLUE"},
 };
 const Action kKeyboardMenus[] = {
@@ -653,6 +659,12 @@ void RegisterControls() {
 
 /* Whether the racing bindings hold (orbit_camera.cpp's: the camera turned only then). */
 bool ControlsRacing() { return controls::g_racing; }
+
+/* MK ULTRA's item thrown behind: the controller's left stick held straight
+   down, or the keyboard's LOOK BACK held (a keyboard has no stick). */
+bool ControlsThrowBack() {
+    return controls::g_racing && (controls::g_stick_back || (controls::g_held[0] >> ps2host::bindings::kL1 & 1) != 0);
+}
 
 /* Whether a DualShock 2 input is held, racing, by the keyboard or the controller. */
 bool ControlsHeld(int input) {

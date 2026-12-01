@@ -12,7 +12,7 @@
  *   BANANA  thrown 10 m, to lie on the road: the car that drives over it
  *           crashes; a shell that meets it ends with it
  *
- * each thrown behind while LOOK BACK is held (a red one then after nobody;
+ * each thrown behind with the left stick held straight down (a red one then after nobody;
  * a blue one always ahead).
  *
  * Rows of item boxes across the road, all the way round; driving through
@@ -81,6 +81,7 @@
 #include "mk_ultra.h"
 
 bool ControlsRacing();              // controls.cpp
+bool ControlsThrowBack();           // controls.cpp: the left stick straight down (the keyboard: LOOK BACK)
 bool ControlsHeld(int input);       // controls.cpp: the DualShock 2 the bindings make, racing
 
 namespace {
@@ -88,7 +89,8 @@ namespace {
 namespace bindings = ps2host::bindings;
 using namespace mk;
 
-const bool kLog = std::getenv("B3_MK_LOG") != nullptr;
+// (what is thrown and what it hits, always in the log: a played test's record; B3_MK_QUIET=1 for none)
+const bool kLog = std::getenv("B3_MK_QUIET") == nullptr;
 
 /* The mod's setting: off or on (an older file's "items", "both", "boost": on). */
 enum Mode { kOff, kOn };
@@ -293,12 +295,14 @@ const char* const kNames[kKinds] = {"GREEN SHELL", "RED SHELL", "BLUE SHELL", "B
 constexpr int kModelOf[kKinds] = {kModelGreen, kModelRed, kModelBlue, kModelBanana};
 constexpr float kLife[kKinds] = {14.0f, 20.0f, 40.0f, 60.0f};    // seconds
 constexpr int kBounces = 5;                                  // a shell's, off the road's edges
-constexpr float kThrow = 10.0f, kThrowTime = 0.4f;           // a banana's: metres from the car, seconds in the air
+constexpr float kThrow = 10.0f, kThrowAhead = 20.0f;         // a banana's: metres from the car, behind and ahead
+constexpr float kThrowTime = 0.4f, kOwnBanana = 1.0f;        // seconds in the air; seconds its own car is safe from it
 constexpr float kGlance = 0.2f;                              // (the sine of 12 degrees) into an edge less than this: no bounce
-constexpr float kBananaReach = 1.2f;                         // metres: a shell this near a banana ends with it
+constexpr float kBananaReach = 1.6f;                         // metres: a shell this near a banana ends with it
 constexpr float kCarLong = 2.3f, kCarWide = 1.0f;            // metres: half a car, lengthways and sideways
 constexpr float kCivilWide = 1.25f;                          // half the widest of the traffic's vehicles
-constexpr float kShell = 0.5f;                               // a shot's own reach
+constexpr float kShell = 0.75f;                              // a shot's own reach
+constexpr float kBig = 1.5f;                                 // a shot drawn this many times its model's size
 constexpr float kHitHeight = 5.0f;                           // a slope's
 constexpr float kBlueHigh = 3.0f;                            // a chasing blue one flies this far over the road
 constexpr float kStraight = 5.0f;                            // metres from its car's body: a red one turns no more
@@ -438,7 +442,7 @@ void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
         // Thrown to lie on the road: behind the car, or ahead of where the car will be.
         s.speed = 1.0f;
         s.from = me.place;
-        s.target = me.place + at * (kThrow + (behind ? 0.0f : along * kThrowTime));
+        s.target = me.place + at * (behind ? kThrow : kThrowAhead + along * kThrowTime);
         float off = 0;
         const RoadPlace road = TrackLocate(s.target, -1, &off);
         if (TrackSections() && off < 10.0f) s.target.y = TrackWorld(road).y;
@@ -452,6 +456,14 @@ void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
     }
     s.speed = kind == kGreen ? std::max(along + 45.0f, 70.0f) : kind == kRed ? std::max(along + 30.0f, 80.0f)
                                                                            : std::max(along + 50.0f, 110.0f);
+    // It leaves the car the car's own way: what the car slides sideways, the shot does too (seen
+    // from the car, it goes straight out of its nose).
+    {
+        const Vec side{-at.z, 0, at.x};
+        const Vec way = at * s.speed + side * Dot(me.velocity, side);
+        s.speed = Length(way);
+        s.heading = Unit(way);
+    }
     // (the leader's own blue one is after nobody: a green one's way)
     const int after = behind ? -1 : kind == kRed ? Ahead(cars, me) : kind == kBlue && me.rank != 1 ? Leader(cars, me) : -1;
     if (after >= 0) {
@@ -465,7 +477,10 @@ void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
     if (kLog)
         std::fprintf(stderr, "[mk] fired %s %08X at (%.1f %.1f %.1f) heading (%.2f %.2f) speed %.0f%s%s\n", kNames[kind],
                      unsigned(s.id), s.place.x, s.place.y, s.place.z, s.heading.x, s.heading.z, s.speed,
-                     s.chasing ? ", after a car" : "", s.on_road ? ", on the road" : "");
+                     s.chasing ? ", after a car" : ", after nobody", s.on_road ? ", on the road" : "");
+    if (kLog && s.chasing)
+        std::fprintf(stderr, "[mk]   after car number %d, rank %d, %.0f m away; this car's rank %d of %zu\n", s.after,
+                     cars[after].rank, Length(cars[after].place - me.place), me.rank, cars.size());
 }
 
 // ------------------------------------------------------------ the item boxes
@@ -510,7 +525,7 @@ int Roll(int rank, int cars) {
         first ? 0.0f : 10.0f + 35.0f * back,        // red
         last && !first ? 20.0f : 0.0f,              // blue
         first ? 30.0f : 20.0f - 10.0f * back,       // banana
-        15.0f,                                      // boost
+        first ? 4.0f : 8.0f + 27.0f * back,         // boost: the further back, the more
     };
     float all = 0;
     for (const float w : weight) all += w;
@@ -766,7 +781,7 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             if (gone) break;
             const bool decides = car.Mine() || (car.Ai() && s.mine);
             // Its own car: only a shot after nobody, once it has left.
-            if (car.Mine() && s.mine && (s.chasing || s.age < 2.0f)) continue;
+            if (car.Mine() && s.mine && (s.chasing || s.age < (s.kind == kBanana ? kOwnBanana : 2.0f))) continue;
             if (s.age < kSafe || (s.kind == kBanana && !s.Lying())) continue;
             if (s.chasing && after >= 0 && cars[after].car != car.car) continue;
             // The step's segment against the car's middle.
@@ -1000,7 +1015,7 @@ void MkUltraFrame(lifted::Context& c) {
         }
     }
     if (fire && !fire_was && !me->Crashing()) {
-        const bool back = ControlsHeld(bindings::kL1);
+        const bool back = ControlsThrowBack();
         if (g_item >= 0) {
             Fire(cars, *me, g_item, back);
             g_item = -1;
@@ -1030,6 +1045,7 @@ void MkUltraScene(lifted::Context& c) {
             Thing t;
             t.model = kModelOf[s.kind];
             t.place = s.place;
+            t.size = kBig;
             // (a shell spins; a banana tumbles through the air, then lies still)
             t.turn = s.kind != kBanana ? s.age * 9.0f : s.Lying() ? float(s.id & 7u) : s.age * 12.0f;
             things.push_back(t);
@@ -1054,7 +1070,7 @@ void MkUltraScene(lifted::Context& c) {
                     held.model = kModelOf[g_item];
                     held.place = car.place + Vec{0, 1.9f, 0};
                     held.turn = float(g_clock) * 2.5f;
-                    held.size = 0.4f;
+                    held.size = 0.6f;
                     things.push_back(held);
                 }
         for (const Box& b : g_boxes) {
