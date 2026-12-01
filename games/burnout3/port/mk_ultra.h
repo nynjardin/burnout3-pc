@@ -71,14 +71,17 @@ float TrackAhead(float a, float b);
 
 // ------------------------------------------------------------ the drawing (mk_draw.cpp)
 
-enum Model { kModelGreen, kModelRed, kModelBlue, kModelBox, kModels };
+/* (kModels: those of the models' file; the burst is the drawing's own) */
+enum Model { kModelGreen, kModelRed, kModelBlue, kModelBox, kModels, kModelBurst = kModels, kShapes };
 
 /* Something to draw: a model at a place of the world, tilted about its
-   right by `tilt` then turned about the upright by `turn` (radians). */
+   right by `tilt` then turned about the upright by `turn` (radians), `size`
+   times its own size, its colours `fade` of their own. */
 struct Thing {
     int model = kModelGreen;
     Vec place;
     float turn = 0, tilt = 0;
+    float size = 1, fade = 1;
 };
 
 /* The things drawn in the race's 3D, lit as its cars are. Called as the

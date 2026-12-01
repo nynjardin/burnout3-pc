@@ -2,13 +2,16 @@
  * MK ULTRA (PC SETTINGS > MODS): shots between the race's cars. Three of
  * them:
  *
- *   GREEN  along the road, straight (behind while LOOK BACK is held); it
- *          bounces off the road's edges, a few times, and hits whoever is in
- *          its way
- *   RED    along the road after the car ahead
- *   BLUE   along the road after the race's leader
+ *   GREEN  straight on, whatever the road does (behind while LOOK BACK is
+ *          held); it bounces off the road's edges, a few times, and hits
+ *          whoever is in its way
+ *   RED    along the road after the car ahead; the traffic in its way
+ *          takes it
+ *   BLUE   over the road and its traffic after the race's leader; the
+ *          leader's own goes a green one's way
  *
- * and two ways to have one, the mod's setting ("mod.mk_ultra"):
+ * and two ways to have one, or both at once, the mod's setting
+ * ("mod.mk_ultra": "on", "items", "both"):
  *
  *   BOOST  paid for in boost - a quarter of the bar, half, the whole - the
  *          shot chosen with CHANGE WEAPON
@@ -87,12 +90,13 @@ using namespace mk;
 
 const bool kLog = std::getenv("B3_MK_LOG") != nullptr;
 
-/* The mod's setting: off, shots paid in boost, or picked up from boxes. */
-enum Mode { kOff, kBoost, kItems };
+/* The mod's setting: off, shots paid in boost, picked up from boxes, or
+   both (the item held first; without one, a shot paid in boost). */
+enum Mode { kOff, kBoost, kItems, kBoth };
 Mode ModeNow() {
     if (std::getenv("PS2HOST_MODS_OFF")) return kOff;
     const std::string v = ps2host::Setting("mod.mk_ultra", "off");
-    return v == "items" ? kItems : (v == "on" || v == "boost") ? kBoost : kOff;
+    return v == "both" ? kBoth : v == "items" ? kItems : (v == "on" || v == "boost") ? kBoost : kOff;
 }
 
 // ------------------------------------------------------------ the game's memory
@@ -178,7 +182,7 @@ constexpr u32 kTrafficWreck = 0x001B41D0u;
 /* A vehicle of the traffic, as this frame has it. */
 struct Civil {
     u32 body = 0;
-    Vec middle;
+    Vec middle, half;           // its box in the world: the middle, and half its sides
     float reach = 0;            // from its middle, level
 };
 
@@ -196,6 +200,7 @@ std::vector<Civil> Traffic() {
         Civil civil;
         civil.body = body;
         civil.middle = (least + most) * 0.5f;
+        civil.half = (most - least) * 0.5f;
         civil.reach = std::clamp(0.5f * Length(Flat(most - least)), 1.5f, 9.0f);
         out.push_back(civil);
     }
@@ -242,7 +247,7 @@ bool Wreck(lifted::Context& c, const Civil& civil, Vec push) {
    race number of the car it is after - -1 none), H id (a shot that hit),
    T id x y z dx dy dz (a shot that hit the traffic's vehicle there, going
    that way), B number (an item box taken: gone for a while). */
-constexpr const char kStampText[] = "B3MK2 ";
+constexpr const char kStampText[] = "B3MK3 ";
 constexpr std::size_t kStampSize = sizeof kStampText - 1;
 constexpr unsigned short kPort = 21801;
 
@@ -288,8 +293,14 @@ enum Kind { kGreen, kRed, kBlue, kKinds };
 const char* const kNames[kKinds] = {"GREEN", "RED", "BLUE"};
 constexpr float kCost[kKinds] = {0.25f, 0.5f, 1.0f};        // of the boost bar's size (BOOST)
 constexpr float kLife[kKinds] = {14.0f, 20.0f, 40.0f};       // seconds
-constexpr int kBounces = 6;                                  // a green one's, off the road's edges
-constexpr float kHitFlat = 3.2f, kHitHeight = 5.0f;          // metres: a car's half length, and a slope's
+constexpr int kBounces = 8;                                  // a green one's, off the road's edges
+constexpr float kCarLong = 2.3f, kCarWide = 1.0f;            // metres: half a car, lengthways and sideways
+constexpr float kCivilWide = 1.25f;                          // half the widest of the traffic's vehicles
+constexpr float kShell = 0.5f;                               // a shot's own reach
+constexpr float kHitHeight = 5.0f;                           // a slope's
+constexpr float kBlueHigh = 3.0f;                            // a chasing blue one flies this far over the road
+constexpr float kStraight = 5.0f;                            // metres from its car's body: a red one turns no more
+constexpr float kBurst = 0.6f;                               // seconds a hit's burst lasts
 constexpr float kMuzzle = 5.0f;                              // ahead of the car's middle
 constexpr float kSafe = 0.4f;                                // seconds a shot cannot hit the car it left
 constexpr float kEdge = 0.6f;                                // a shot's middle no nearer the road's edge
@@ -315,6 +326,11 @@ struct Thrown {
     Vec place, push;
 };
 std::vector<Thrown> g_thrown;   // the traffic's vehicles another PC's shot hit: wrecked here in the next step
+struct Burst {
+    Vec place;
+    float age = 0;
+};
+std::vector<Burst> g_bursts;    // the hits, a moment each
 constexpr float kCivilHeight = 3.0f;        // metres: a shot under or over a vehicle misses it
 int g_weapon = kGreen;          // BOOST: the shot chosen
 int g_item = -1;                // ITEMS: the shot held, -1 none
@@ -412,7 +428,8 @@ void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
     const float along = std::max(0.0f, Dot(me.velocity, at));
     s.speed = kind == kGreen ? std::max(along + 45.0f, 70.0f) : kind == kRed ? std::max(along + 30.0f, 80.0f)
                                                                            : std::max(along + 50.0f, 110.0f);
-    const int after = kind == kRed ? Ahead(cars, me) : kind == kBlue ? Leader(cars, me) : -1;
+    // (the leader's own blue one is after nobody: a green one's way)
+    const int after = kind == kRed ? Ahead(cars, me) : kind == kBlue && me.rank != 1 ? Leader(cars, me) : -1;
     if (after >= 0) {
         s.chasing = true;
         s.after = cars[after].number;
@@ -445,20 +462,20 @@ struct Box {
 std::vector<Box> g_boxes;
 constexpr float kBoxBack = 6.0f, kBoxReach = 2.6f;
 
-/* Rows of four across the road, every 300 m or so all the way round - the
-   same on every PC, the road being the game's. */
+/* Rows of four from one side of the road to the other, every 600 m or so
+   all the way round - the same on every PC, the road being the game's. */
 void PlaceBoxes() {
     g_boxes.clear();
     const int sections = TrackSections();
     if (sections < 100) return;
-    const int rows = std::max(3, sections / 50);
+    const int rows = std::max(3, sections / 100);
     for (int r = 0; r < rows; ++r) {
         const float along = 25.0f + float(r) * float(sections) / float(rows);
         float half = 0;
         TrackWorld({along, 0}, nullptr, nullptr, &half);
         for (int k = 0; k < 4; ++k) {
             Box b;
-            b.place = TrackWorld({along, half * (-0.66f + 0.44f * float(k))}) + Vec{0, 1.0f, 0};
+            b.place = TrackWorld({along, (half - 1.5f) * (-1.0f + float(k) * 2.0f / 3.0f)}) + Vec{0, 1.0f, 0};
             g_boxes.push_back(b);
         }
     }
@@ -499,6 +516,7 @@ void Take(const std::string& line) {
         for (std::size_t i = 0; i < g_shots.size(); ++i)
             if (g_shots[i].id == id) {
                 if (g_shots[i].mine) Notice("HIT!");
+                g_bursts.push_back({g_shots[i].place});
                 g_shots.erase(g_shots.begin() + i);
                 break;
             }
@@ -514,6 +532,7 @@ void Take(const std::string& line) {
                 break;
             }
         if (g_thrown.size() < 16) g_thrown.push_back(t);
+        g_bursts.push_back({t.place});
     } else if (line.rfind("B ", 0) == 0) {
         const unsigned long box = std::strtoul(line.c_str() + 2, nullptr, 10);
         if (box < g_boxes.size()) g_boxes[box].hidden = kBoxBack;
@@ -537,7 +556,36 @@ bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) 
         }
     }
     *after_out = after;
+    // A red one about to hit turns no more: straight on, its car's to dodge - and anyone's after that.
+    if (s.kind == kRed && after >= 0 && Length(Flat(s.target - s.place)) < kStraight + kCarLong) {
+        s.heading = Unit(Flat(s.target - s.place));
+        s.chasing = false;
+        s.bounces = 0;
+        after = -1;
+        *after_out = -1;
+    }
     const bool close = after >= 0 && Length(s.target - s.place) < kClose;
+    if (s.on_road && !s.chasing) {
+        // After nobody: straight on, whatever the road does, and off its edges.
+        s.heading = Unit(Flat(s.heading));
+        const Vec next = s.place + s.heading * (s.speed * seconds);
+        RoadPlace to = TrackLocate(next, s.road.along);
+        Vec across;
+        float half = 0;
+        TrackWorld(to, nullptr, &across, &half);
+        const float room = std::max(0.2f, half - kEdge);
+        if (std::fabs(to.across) > room) {
+            const float out = Dot(s.heading, across);
+            to.across = to.across > 0 ? room : -room;
+            if ((out > 0) == (to.across > 0)) {
+                s.heading = Unit(Flat(s.heading - across * (2.0f * out)));
+                if (++s.bounces > kBounces) return false;
+            }
+        }
+        s.road = to;
+        s.place = TrackWorld(to);
+        return true;
+    }
     if (s.on_road && !close) {
         Vec along, across;
         float half = 0, length = 1;
@@ -555,14 +603,10 @@ bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) 
         s.road.along = TrackWrap(s.road.along + s.along * seconds / length);
         s.road.across += s.across * seconds;
         const float room = std::max(0.2f, half - kEdge);
-        if (std::fabs(s.road.across) > room) {
-            s.road.across = s.road.across > 0 ? room : -room;
-            if (!s.chasing) {
-                s.across = -s.across;
-                if (++s.bounces > kBounces) return false;
-            }
-        }
+        if (std::fabs(s.road.across) > room) s.road.across = s.road.across > 0 ? room : -room;
         s.place = TrackWorld(s.road, &along, &across);
+        // (a blue one over the traffic, until it comes down on its car)
+        if (s.kind == kBlue) s.place.y += kBlueHigh;
         s.heading = Unit(along * s.along + across * s.across);
         return true;
     }
@@ -574,6 +618,35 @@ bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) 
         // No road to follow: its height is the nearest car's, as the ground rises.
         const int beside = Nearest(cars, s.place, 80.0f);
         if (beside >= 0) s.place.y += (cars[beside].place.y - s.place.y) * std::min(1.0f, 4.0f * seconds);
+    }
+    return true;
+}
+
+/* Whether the step FROM - TO goes through a vehicle, seen from above: a box
+   about MIDDLE, HALF_LONG the WAY it faces and HALF_WIDE across. */
+bool Through(Vec from, Vec to, Vec middle, Vec way, float half_long, float half_wide) {
+    Vec f = Flat(way);
+    if (Length(f) < 1e-3f) {
+        f = Vec{0, 0, 1};
+        half_wide = half_long;
+    }
+    f = Unit(f);
+    const Vec side{-f.z, 0, f.x};
+    const Vec a = Flat(from - middle), b = Flat(to - middle);
+    const float start[2] = {Dot(a, f), Dot(a, side)};
+    const float step[2] = {Dot(b, f) - start[0], Dot(b, side) - start[1]};
+    const float half[2] = {half_long, half_wide};
+    float t0 = 0, t1 = 1;
+    for (int k = 0; k < 2; ++k) {
+        if (std::fabs(step[k]) < 1e-6f) {
+            if (std::fabs(start[k]) > half[k]) return false;
+            continue;
+        }
+        float in = (-half[k] - start[k]) / step[k], out = (half[k] - start[k]) / step[k];
+        if (in > out) std::swap(in, out);
+        t0 = std::max(t0, in);
+        t1 = std::min(t1, out);
+        if (t0 > t1) return false;
     }
     return true;
 }
@@ -611,8 +684,8 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
         for (const Car& car : cars) {
             if (gone) break;
             const bool decides = car.Mine() || (car.Ai() && s.mine);
-            // Its own car: only a green one, once it has left.
-            if (car.Mine() && s.mine && (s.kind != kGreen || s.age < 2.0f)) continue;
+            // Its own car: only a shot after nobody, once it has left.
+            if (car.Mine() && s.mine && (s.chasing || s.age < 2.0f)) continue;
             if (s.age < kSafe) continue;
             if (s.chasing && after >= 0 && cars[after].car != car.car) continue;
             // The step's segment against the car's middle.
@@ -622,12 +695,14 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             const Vec closest = before + step * t;
             const float flat = Length(Flat(car.place - closest)), height = std::fabs(car.place.y - closest.y);
             if (car.Mine() && flat < 90.0f && Dot(s.heading, car.place - s.place) > 0.0f) incoming = true;
-            if (flat > kHitFlat || height > kHitHeight || !decides || car.Crashing()) continue;
+            if (height > kHitHeight || !decides || car.Crashing()) continue;
+            if (!Through(before, s.place, car.place, car.at, kCarLong + kShell, kCarWide + kShell)) continue;
             if (kLog)
                 std::fprintf(stderr, "[mk] %s %08X hits car 0x%08X (%s) at (%.1f %.1f %.1f), %d bounces\n", kNames[s.kind],
                              unsigned(s.id), unsigned(car.car), car.Mine() ? "this player's" : "an AI's", car.place.x,
                              car.place.y, car.place.z, s.bounces);
             Crash(c, car);
+            g_bursts.push_back({car.place});
             char text[32];
             std::snprintf(text, sizeof text, "H %08X", unsigned(s.id));
             Send(text);
@@ -635,15 +710,20 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             gone = true;
         }
         // The traffic: the PC that fired decides, and tells the others.
-        if (!gone && s.mine && s.age >= kSafe) {
+        // (A blue one after the leader goes over it.)
+        if (!gone && s.mine && s.age >= kSafe && !(s.kind == kBlue && s.chasing)) {
+            // The traffic drives the road's way: each vehicle a box that way, from its box in the world.
+            Vec way = s.heading;
+            if (s.on_road) TrackWorld(s.road, &way);
+            way = Unit(Flat(way));
             for (const Civil& civil : traffic) {
-                const Vec step = s.place - before, to = civil.middle - before;
-                const float length2 = Dot(Flat(step), Flat(step));
-                const float t = length2 > 1e-6f ? std::clamp(Dot(Flat(to), Flat(step)) / length2, 0.0f, 1.0f) : 0.0f;
-                const Vec closest = before + step * t;
-                if (Length(Flat(civil.middle - closest)) > civil.reach + 0.6f ||
-                    std::fabs(civil.middle.y - closest.y) > kCivilHeight)
+                if (Length(Flat(civil.middle - s.place)) > civil.reach + 40.0f ||
+                    std::fabs(civil.middle.y - 0.5f * (before.y + s.place.y)) > kCivilHeight)
                     continue;
+                const float half_long = civil.half.x * std::fabs(way.x) + civil.half.z * std::fabs(way.z);
+                const float half_wide =
+                    std::min(kCivilWide, civil.half.x * std::fabs(way.z) + civil.half.z * std::fabs(way.x));
+                if (!Through(before, s.place, civil.middle, way, half_long + kShell, half_wide + kShell)) continue;
                 // Thrown on the shot's way, and up.
                 const Vec push = Flat(s.heading) * std::clamp(s.speed * 0.35f, 12.0f, 32.0f) + Vec{0, 13.0f, 0};
                 if (!Wreck(c, civil, push)) continue;
@@ -654,6 +734,7 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
                 std::snprintf(text, sizeof text, "T %08X %.1f %.1f %.1f %.1f %.1f %.1f", unsigned(s.id), civil.middle.x,
                               civil.middle.y, civil.middle.z, push.x, push.y, push.z);
                 Send(text);
+                g_bursts.push_back({civil.middle});
                 Notice("HIT!");
                 gone = true;
                 break;
@@ -669,6 +750,11 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
         }
     }
     if (incoming && g_notice_left <= 0.0f) Notice("INCOMING!", 0.3f);
+    for (std::size_t i = 0; i < g_bursts.size();) {
+        g_bursts[i].age += seconds;
+        if (g_bursts[i].age > kBurst) g_bursts.erase(g_bursts.begin() + i);
+        else ++i;
+    }
 }
 
 // ------------------------------------------------------------ a scripted run's
@@ -729,6 +815,7 @@ void MkUltraFrame(lifted::Context& c) {
         if (!on || generated::ReadU32(kCarCount) == 0) {
             g_shots.clear();
             g_thrown.clear();
+            g_bursts.clear();
             g_boxes.clear();
             g_item = -1;
             if (g_race_from) {
@@ -748,8 +835,12 @@ void MkUltraFrame(lifted::Context& c) {
     }
     // The road (read once it is there), and the boxes on it.
     const bool road = TrackRead();
-    if (mode == kItems && road && g_boxes.empty()) PlaceBoxes();
-    if (mode != kItems) g_boxes.clear();
+    const bool items = mode == kItems || mode == kBoth, paid = mode == kBoost || mode == kBoth;
+    if (items && road && g_boxes.empty()) PlaceBoxes();
+    if (!items) {
+        g_boxes.clear();
+        g_item = -1;
+    }
     g_me = me->place;
     g_clock += seconds;
     for (const std::string& line : lines) Take(line);
@@ -810,16 +901,14 @@ void MkUltraFrame(lifted::Context& c) {
                              car.place.z, F32(car.car + kCarBoost), F32(car.car + kCarBoostSize));
         }
     }
-    if (mode == kBoost && change && !change_was) g_weapon = (g_weapon + 1) % kKinds;
+    if (paid && change && !change_was) g_weapon = (g_weapon + 1) % kKinds;
     if (fire && !fire_was && !me->Crashing()) {
         const bool back = ControlsHeld(bindings::kL1);
-        if (mode == kItems) {
-            if (g_item >= 0) {
-                Fire(cars, *me, g_item, back);
-                g_item = -1;
-            } else {
-                Notice("NO ITEM", 1.0f);
-            }
+        if (items && g_item >= 0) {
+            Fire(cars, *me, g_item, back);
+            g_item = -1;
+        } else if (!paid) {
+            Notice("NO ITEM", 1.0f);
         } else if (Pay(*me, g_weapon)) {
             Fire(cars, *me, g_weapon, back);
         } else {
@@ -832,7 +921,7 @@ void MkUltraFrame(lifted::Context& c) {
 
     if (g_notice_left > 0.0f) g_notice_left -= seconds;
     std::string state;
-    if (mode == kItems) {
+    if (items && (g_item >= 0 || !paid)) {
         state = g_item >= 0 ? std::string("MK ULTRA: ") + kNames[g_item] + " SHELL" : std::string("MK ULTRA: NO ITEM");
     } else {
         const float size = F32(me->car + kCarBoostSize), boost = F32(me->car + kCarBoost);
@@ -859,6 +948,29 @@ void MkUltraScene(lifted::Context& c) {
             t.turn = s.age * 9.0f;
             things.push_back(t);
         }
+        for (const Burst& b : g_bursts) {
+            // (a ball of light that grows and goes out, a brighter one inside it)
+            const float t = b.age / kBurst;
+            for (int k = 0; k < 2; ++k) {
+                Thing burst;
+                burst.model = kModelBurst;
+                burst.place = b.place + Vec{0, 0.8f, 0};
+                burst.size = (k ? 0.6f : 1.0f) * (1.5f + 6.0f * t);
+                burst.fade = (1.0f - t) * (1.0f - t);
+                things.push_back(burst);
+            }
+        }
+        // The item held, over this PC's car.
+        if (g_item >= 0)
+            for (const Car& car : Cars())
+                if (car.Mine()) {
+                    Thing held;
+                    held.model = g_item == kGreen ? kModelGreen : g_item == kRed ? kModelRed : kModelBlue;
+                    held.place = car.place + Vec{0, 1.9f, 0};
+                    held.turn = float(g_clock) * 2.5f;
+                    held.size = 0.4f;
+                    things.push_back(held);
+                }
         for (const Box& b : g_boxes) {
             if (b.hidden > 0 || Length(b.place - g_me) > 350.0f) continue;
             Thing t;

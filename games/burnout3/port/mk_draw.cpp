@@ -195,7 +195,7 @@ struct Part {
 struct Shape {
     std::vector<Part> parts;
 };
-Shape g_models[kModels];
+Shape g_models[kShapes];
 bool g_models_read = false;
 int g_textures = 0;                 // host textures made
 
@@ -354,6 +354,13 @@ void ReadModels() {
         for (int k = 0; k < 3; ++k) g_models[k] = PlainBall(kPlain[k], 0.6f, 0.6f);
         g_models[kModelBox] = PlainBox(0.8f);
     }
+    // A hit's burst: a ball of light, added to the picture.
+    g_models[kModelBurst] = PlainBall(0x2896FFu, 1.0f, 0.0f);
+    for (Part& p : g_models[kModelBurst].parts) {
+        p.mode = kAdded;
+        p.light = 0.0f;
+        p.rgba[0] = 255, p.rgba[1] = 150, p.rgba[2] = 40;
+    }
     std::fprintf(stderr, "[mk] models: %s\n", read ? path.c_str() : "plain ones (no mk_ultra_assets.bin)");
 }
 
@@ -441,14 +448,14 @@ void Gather(const View& view, const Thing& thing, const Shape& shape, float cloc
             int behind = 0;
             for (int k = 0; k < 3; ++k) {
                 const Corner& corner = part.corners[i + k];
-                world[k] = thing.place + turned(corner.place);
+                world[k] = thing.place + turned(corner.place) * thing.size;
                 const Vec normal = turned(corner.normal);
                 face = face + normal;
                 ToView(view, world[k], clip[k]);
                 if (clip[k][2] < kNear) ++behind;
                 // its own light, or the place's
                 const float lit = facing ? light.Of(to_eye) : light.Of(normal);
-                const float shade = (1.0f - part.light) * 0.9f + part.light * lit * kLightGain;
+                const float shade = ((1.0f - part.light) * 0.9f + part.light * lit * kLightGain) * thing.fade;
                 // (the GS's MODULATE: 0x80 is the texture's own colour; without one, 0xFF)
                 const float full = part.textured ? 128.0f : 255.0f;
                 for (int ch = 0; ch < 3; ++ch)
