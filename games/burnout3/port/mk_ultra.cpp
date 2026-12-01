@@ -274,7 +274,7 @@ bool Wreck(lifted::Context& c, const Civil& civil, Vec push) {
    race number of the car it is after - -1 none), H id (a shot that hit),
    T id x y z dx dy dz (a shot that hit the traffic's vehicle there, going
    that way), B number (an item box taken: gone for a while). */
-constexpr const char kStampText[] = "B3MK5 ";
+constexpr const char kStampText[] = "B3MK6 ";
 constexpr std::size_t kStampSize = sizeof kStampText - 1;
 constexpr unsigned short kPort = 21801;
 
@@ -350,6 +350,7 @@ struct Shot {
     bool Lying() const { return kind == kBanana && age >= kThrowTime; }
     float heard = -1;           // how far it was heard from, the frame before (-1: not yet)
     int after = -1;             // the car it is after: its number in the race (the same on every PC)
+    int by = -1;                // the car that fired it: its number
     Vec target;                 // where that car was last seen
     // On the road (mk_track.cpp): where, and how fast along and across it.
     bool on_road = false;
@@ -417,8 +418,8 @@ std::string Line(const Shot& s) {
     char text[200];
     // (a banana: where it lands)
     const Vec at = s.kind == kBanana ? s.target : s.place;
-    std::snprintf(text, sizeof text, "F %08X %d %.2f %.2f %.2f %.4f %.4f %.4f %.1f %d", unsigned(s.id), s.kind, at.x, at.y,
-                  at.z, s.heading.x, s.heading.y, s.heading.z, s.speed, s.chasing ? s.after : -1);
+    std::snprintf(text, sizeof text, "F %08X %d %.2f %.2f %.2f %.4f %.4f %.4f %.1f %d %d", unsigned(s.id), s.kind, at.x,
+                  at.y, at.z, s.heading.x, s.heading.y, s.heading.z, s.speed, s.chasing ? s.after : -1, s.by);
     return text;
 }
 
@@ -461,6 +462,7 @@ void Fire(const std::vector<Car>& cars, const Car& me, int kind, bool back) {
     s.id = seed;
     s.kind = kind;
     s.mine = true;
+    s.by = me.number;
     const bool behind = back && kind != kBlue;
     const Vec at = Unit(Flat(me.at)) * (behind ? -1.0f : 1.0f);
     s.place = me.place + at * kMuzzle;
@@ -541,19 +543,20 @@ void PlaceBoxes() {
 }
 
 /* What a box gives a car of RANK among CARS. The leader: green shells
-   mostly, bananas, boost - never a red or a blue one. The others: the
-   further back, the more red ones; a blue one only for the last. */
+   mostly, bananas, a little boost - never a red or a blue one. The last: a
+   red shell, a blue one or boost, nothing else. Between them: the further
+   back, the more red ones and boost, the fewer green ones and bananas. */
 int Roll(int rank, int cars) {
     static u32 seed = u32(std::chrono::steady_clock::now().time_since_epoch().count()) * 2654435761u | 1u;
     seed = seed * 1664525u + 1013904223u;
-    const bool first = rank <= 1, last = cars > 1 && rank >= cars;
+    const bool first = rank <= 1, last = !first && rank >= cars;
     const float back = cars > 1 ? std::clamp(float(rank - 1) / float(cars - 1), 0.0f, 1.0f) : 0.0f;
     const float weight[kKinds + 1] = {
-        first ? 55.0f : 40.0f - 15.0f * back,       // green
-        first ? 0.0f : 10.0f + 35.0f * back,        // red
-        last && !first ? 20.0f : 0.0f,              // blue
-        first ? 30.0f : 20.0f - 10.0f * back,       // banana
-        first ? 4.0f : 8.0f + 27.0f * back,         // boost: the further back, the more
+        first ? 55.0f : last ? 0.0f : 40.0f - 15.0f * back,     // green
+        first ? 0.0f : last ? 40.0f : 10.0f + 35.0f * back,     // red
+        last ? 35.0f : 0.0f,                                    // blue
+        first ? 30.0f : last ? 0.0f : 20.0f - 10.0f * back,     // banana
+        first ? 4.0f : last ? 25.0f : 8.0f + 27.0f * back,      // boost
     };
     float all = 0;
     for (const float w : weight) all += w;
@@ -570,8 +573,8 @@ void Take(const std::string& line) {
     if (line.rfind("F ", 0) == 0) {
         Shot s;
         unsigned id = 0;
-        if (std::sscanf(line.c_str(), "F %x %d %f %f %f %f %f %f %f %d", &id, &s.kind, &s.place.x, &s.place.y, &s.place.z,
-                        &s.heading.x, &s.heading.y, &s.heading.z, &s.speed, &s.after) != 10)
+        if (std::sscanf(line.c_str(), "F %x %d %f %f %f %f %f %f %f %d %d", &id, &s.kind, &s.place.x, &s.place.y, &s.place.z,
+                        &s.heading.x, &s.heading.y, &s.heading.z, &s.speed, &s.after, &s.by) != 11)
             return;
         if (s.kind < 0 || s.kind >= kKinds || !(s.speed > 0.0f) || s.speed > 400.0f) return;
         s.id = id;
@@ -662,7 +665,10 @@ bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) 
     *after_out = after;
     // A red one about to hit turns no more: straight on, its car's to dodge - and anyone's after that.
     if (s.kind == kRed && after >= 0 && Length(Flat(s.target - s.place)) < kStraight + kCarLong) {
-        s.heading = Unit(Flat(s.target - s.place));
+        // (at where its car will be when it gets there, going on as it goes: a car that does nothing is hit)
+        const Vec to = Flat(s.target - s.place), run = Flat(cars[after].velocity);
+        const float closing = std::max(10.0f, s.speed - Dot(run, Unit(to)));
+        s.heading = Unit(to + run * (Length(to) / closing));
         s.chasing = false;
         s.bounces = 0;
         after = -1;
@@ -827,7 +833,8 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             const bool decides = car.Mine() || (car.Ai() && s.mine);
             // Its own car: only a shot after nobody, once it has left.
             if (car.Mine() && s.mine && (s.chasing || s.age < (s.kind == kBanana ? kOwnBanana : 2.0f))) continue;
-            if (s.age < kSafe || (s.kind == kBanana && !s.Lying())) continue;
+            // (a moment to leave the car that fired it; the others it can hit at once)
+            if ((s.age < kSafe && (s.by < 0 || car.number == s.by)) || (s.kind == kBanana && !s.Lying())) continue;
             if (s.chasing && after >= 0 && cars[after].car != car.car) continue;
             // The step's segment against the car's middle.
             const Vec step = s.place - before, to = car.place - before;
