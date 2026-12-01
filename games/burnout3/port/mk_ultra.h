@@ -90,5 +90,22 @@ struct Thing {
 void Draw(lifted::Context& c, const std::vector<Thing>& things, float clock);
 /* The next `count` cars' lighting said (B3_MK_TEST's "lights"). */
 void LogLights(int count);
+/* Where the race's camera, as it last drew, has a place of the world: how
+   far, and how much to its right (-1 full left, 1 full right; a place behind
+   it too). False before any picture. */
+bool Hear(Vec place, float* distance, float* pan);
+
+// ------------------------------------------------------------ the sounds (mk_sound.cpp)
+
+/* A shell in flight, as this PC's player hears it: how far, how much to the
+   right, how fast it closes in (metres a second; going away, less than 0). */
+struct Sound {
+    u32 id = 0;
+    float distance = 0, pan = 0, closing = 0;
+};
+/* The shells heard this frame (those no more named fade out). */
+void Sounds(const std::vector<Sound>& shells);
+/* A hit, heard from there. */
+void SoundHit(float distance, float pan);
 
 }  // namespace mk

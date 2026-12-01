@@ -348,6 +348,7 @@ struct Shot {
     bool dead = false;          // (ended by another shot's step: gone at its own)
     Vec from;                   // a banana's: where it was thrown from
     bool Lying() const { return kind == kBanana && age >= kThrowTime; }
+    float heard = -1;           // how far it was heard from, the frame before (-1: not yet)
     int after = -1;             // the car it is after: its number in the race (the same on every PC)
     Vec target;                 // where that car was last seen
     // On the road (mk_track.cpp): where, and how fast along and across it.
@@ -894,6 +895,22 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
         }
     }
     if (incoming && g_notice_left <= 0.0f) Notice("INCOMING!", 0.3f);
+    // What this PC's player hears: each shell in flight, and each hit as it happens.
+    static std::vector<Sound> heard;
+    heard.clear();
+    for (Shot& s : g_shots) {
+        Sound sound;
+        if (s.kind == kBanana || !Hear(s.place, &sound.distance, &sound.pan)) continue;
+        sound.id = s.id;
+        sound.closing = s.heard >= 0 && seconds > 0 ? std::clamp((s.heard - sound.distance) / seconds, -120.0f, 120.0f) : 0.0f;
+        s.heard = sound.distance;
+        heard.push_back(sound);
+    }
+    Sounds(heard);
+    for (const Burst& b : g_bursts) {
+        float distance = 0, pan = 0;
+        if (b.age == 0.0f && Hear(b.place, &distance, &pan)) SoundHit(distance, pan);
+    }
     for (std::size_t i = 0; i < g_bursts.size();) {
         g_bursts[i].age += seconds;
         if (g_bursts[i].age > kBurst) g_bursts.erase(g_bursts.begin() + i);
@@ -969,6 +986,7 @@ void MkUltraFrame(lifted::Context& c) {
                     if (s.from_race) s.done = false;
             }
         }
+        Sounds({});     // (nothing heard while the race waits)
         Badge("");
         return;
     }

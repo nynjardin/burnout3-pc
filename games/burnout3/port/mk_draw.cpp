@@ -569,6 +569,23 @@ void Emit(Packets& out, const View& view, const std::vector<Triangle>& triangles
 
 }  // namespace
 
+namespace {
+View g_heard;                   // the camera as it last drew (Hear)
+bool g_heard_known = false;
+}
+
+bool Hear(Vec place, float* distance, float* pan) {
+    if (!g_heard_known) return false;
+    float out[3];
+    ToView(g_heard, place, out);
+    // (across the picture times the depth, from its middle; and the depth)
+    const float across = out[0] - 0.5f * out[2], depth = out[2];
+    const float length = std::sqrt(across * across + depth * depth);
+    *pan = length > 1e-3f ? across / length : 0.0f;
+    *distance = Length(place - g_heard.eye);
+    return true;
+}
+
 void Draw(lifted::Context& c, const std::vector<Thing>& things, float clock) {
     g_probes_wanted = !things.empty();
     if (things.empty()) return;
@@ -577,6 +594,8 @@ void Draw(lifted::Context& c, const std::vector<Thing>& things, float clock) {
     u64 frame = 0, zbuf = 0;
     if (!RaceView(view.m, &view.z_scale, &view.z_shift, eye, &frame, &zbuf)) return;
     view.eye = {eye[0], eye[1], eye[2]};
+    g_heard = view;
+    g_heard_known = true;
     if (!g_models_read) ReadModels();
     // What the camera sees, the farthest first (the see-through ones over each other).
     struct Near {
