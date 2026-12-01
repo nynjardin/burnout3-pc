@@ -26,8 +26,10 @@
  * (mk_track.cpp), and each PC decides for the cars that are its own - its
  * player's, and the AI's cars for the PC that fired - that one is hit, and
  * crashes it with the game's own function, the one its network code crashes
- * a car with (0x001AF450). Nothing of the race's rules changes. The boxes
- * are where the road says, the same on every PC.
+ * a car with (0x001AF450). A shot that meets a vehicle of the traffic wrecks
+ * it the way a car driving into it does (0x001B41D0) and throws it on: the PC
+ * that fired decides, and tells the others. Nothing of the race's rules
+ * changes. The boxes are where the road says, the same on every PC.
  *
  * The messages go beside the game's own, by the LAN lobby's discovery port
  * (lan_lobby.cpp, UDP 21801): the PC serving the lobby passes each one on to
@@ -49,12 +51,13 @@
  *               +0x210 crashing (a byte), +0x13F4 its car
  *   0x001AF450(0x0055E948, vehicle, the car's number, 0, 0): the car crashes
  *
- * B3_MK_LOG=1 logs every shot; B3_MK_MARK=1 draws a shell over every car
- * (the drawing's test); B3_MK_TEST=FRAME:WHAT,... does at a frame what a
- * player would (green, red, blue, back, side: fired; hold_green, hold_red,
- * hold_blue: that item held; fire: FIRE pressed; self: this car crashed;
- * boost, empty: the bar; cars, road: logged) - a scripted run's; +FRAME
- * counts from the race's first frame.
+ * B3_MK_LOG=1 logs every shot; B3_MK_MARK=H draws a shell H metres over
+ * every car, B3_MK_ROAD=1 one on each edge of the road ahead (the drawing's
+ * tests); B3_MK_TEST=FRAME:WHAT,... does at a frame what a player would
+ * (green, red, blue, back, side: fired; hold_green, hold_red, hold_blue: that
+ * item held; fire: FIRE pressed; self: this car crashed; boost, empty: the
+ * bar; cars, road, lights: logged) - a scripted run's; +FRAME counts from the
+ * race's first frame.
  */
 
 #include <algorithm>
@@ -153,12 +156,92 @@ void Crash(lifted::Context& c, const Car& car) {
     c = saved;
 }
 
+// ------------------------------------------------------------ the traffic
+//
+// The race's collisions (0x0055EF70) keep a body for everything that can be
+// hit: 0x30 bytes each from +0x70, how many at +0x1CB70 (0x0057BAE0) - its
+// kind a byte at +0 (2 this PC's player, 0 another car of the race, 3 a
+// vehicle of the traffic, 4 one of those wrecked, 5 the roadside's), its
+// object at +0xC, its box at +0x10 (the least x, y, z) and +0x20 (the most).
+// A traffic vehicle hit becomes a wreck with 0x001B41D0(collisions, body,
+// the byte at 0x0064ED5C, the car that hit it - or -1, 1, 1, 1): it takes one
+// of 64 wreck objects (0x00591C70, 0x2430 bytes each, wrecked a byte at
+// +0x210; the game does not look whether one is left), the body's object
+// from then on - a vehicle as the race's cars are, its velocity at +0xB0.
+
+constexpr u32 kWorld = 0x0055EF70u, kBodies = kWorld + 0x70u, kBodyCount = kWorld + 0x1CB70u, kBodyStep = 0x30u;
+constexpr u32 kBodyObject = 0xCu, kBodyLeast = 0x10u, kBodyMost = 0x20u;
+constexpr u8 kBodyTraffic = 3, kBodyWreck = 4;
+constexpr u32 kWrecks = 0x00591C70u, kWreckStep = 0x2430u, kWreckCount = 64, kWreckFrom = 0x0064ED5Cu;
+constexpr u32 kTrafficWreck = 0x001B41D0u;
+
+/* A vehicle of the traffic, as this frame has it. */
+struct Civil {
+    u32 body = 0;
+    Vec middle;
+    float reach = 0;            // from its middle, level
+};
+
+u32 g_watched_body = 0;         // (B3_MK_LOG: the last wreck's body, followed a moment)
+int g_watched_left = 0;
+
+std::vector<Civil> Traffic() {
+    std::vector<Civil> out;
+    const u32 count = generated::ReadU32(kBodyCount);
+    if (count == 0 || count > 2048) return out;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 body = kBodies + kBodyStep * i;
+        if (generated::ReadU8(body) != kBodyTraffic || !InRam(generated::ReadU32(body + kBodyObject))) continue;
+        const Vec least = Vec3(body + kBodyLeast), most = Vec3(body + kBodyMost);
+        Civil civil;
+        civil.body = body;
+        civil.middle = (least + most) * 0.5f;
+        civil.reach = std::clamp(0.5f * Length(Flat(most - least)), 1.5f, 9.0f);
+        out.push_back(civil);
+    }
+    return out;
+}
+
+/* The traffic's vehicle wrecked, as a car driving into it wrecks it, and
+   thrown the way of `push` (metres a second). False if it could not be. */
+bool Wreck(lifted::Context& c, const Civil& civil, Vec push) {
+    if (generated::ReadU8(civil.body) != kBodyTraffic) return false;
+    bool room = false;
+    for (u32 i = 0; i < kWreckCount && !room; ++i) room = generated::ReadU8(kWrecks + kWreckStep * i + kVehicleCrashing) == 0;
+    if (!room) return false;
+    const lifted::Context saved = c;
+    c.r[4] = kWorld;
+    c.r[5] = civil.body;
+    c.r[6] = u64(s64(s8(generated::ReadU8(kWreckFrom))));
+    c.r[7] = u64(s64(-1));
+    c.r[8] = 1;
+    c.r[9] = 1;
+    c.r[10] = 1;
+    lifted::Call(c, kTrafficWreck, 0x001F43B0u);
+    c = saved;
+    if (generated::ReadU8(civil.body) != kBodyWreck) return false;
+    const u32 wreck = generated::ReadU32(civil.body + kBodyObject);
+    if (wreck < kWrecks || wreck >= kWrecks + kWreckStep * kWreckCount) return true;
+    const Vec velocity = Vec3(wreck + kVehicleVelocity) + push;
+    WriteF32(wreck + kVehicleVelocity, velocity.x);
+    WriteF32(wreck + kVehicleVelocity + 4, velocity.y);
+    WriteF32(wreck + kVehicleVelocity + 8, velocity.z);
+    if (kLog) {
+        std::fprintf(stderr, "[mk]   wreck 0x%08X, thrown at (%.1f %.1f %.1f) m/s\n", unsigned(wreck), velocity.x, velocity.y,
+                     velocity.z);
+        g_watched_body = civil.body;
+        g_watched_left = 50;
+    }
+    return true;
+}
+
 // ------------------------------------------------------------ the messages
 
 /* "B3MK2 " and a line: HELLO (a PC of the lobby, to be sent the others'),
    F id kind x y z dx dy dz speed car (a shot fired: where, its heading, the
    race number of the car it is after - -1 none), H id (a shot that hit),
-   B number (an item box taken: gone for a while). */
+   T id x y z dx dy dz (a shot that hit the traffic's vehicle there, going
+   that way), B number (an item box taken: gone for a while). */
 constexpr const char kStampText[] = "B3MK2 ";
 constexpr std::size_t kStampSize = sizeof kStampText - 1;
 constexpr unsigned short kPort = 21801;
@@ -228,6 +311,11 @@ struct Shot {
     int bounces = 0;
 };
 std::vector<Shot> g_shots;
+struct Thrown {
+    Vec place, push;
+};
+std::vector<Thrown> g_thrown;   // the traffic's vehicles another PC's shot hit: wrecked here in the next step
+constexpr float kCivilHeight = 3.0f;        // metres: a shot under or over a vehicle misses it
 int g_weapon = kGreen;          // BOOST: the shot chosen
 int g_item = -1;                // ITEMS: the shot held, -1 none
 u64 g_last_frame = 0;
@@ -414,6 +502,18 @@ void Take(const std::string& line) {
                 g_shots.erase(g_shots.begin() + i);
                 break;
             }
+    } else if (line.rfind("T ", 0) == 0) {
+        unsigned id = 0;
+        Thrown t;
+        if (std::sscanf(line.c_str(), "T %x %f %f %f %f %f %f", &id, &t.place.x, &t.place.y, &t.place.z, &t.push.x, &t.push.y,
+                        &t.push.z) != 7 || Length(t.push) > 120.0f)
+            return;
+        for (std::size_t i = 0; i < g_shots.size(); ++i)
+            if (g_shots[i].id == id) {
+                g_shots.erase(g_shots.begin() + i);
+                break;
+            }
+        if (g_thrown.size() < 16) g_thrown.push_back(t);
     } else if (line.rfind("B ", 0) == 0) {
         const unsigned long box = std::strtoul(line.c_str() + 2, nullptr, 10);
         if (box < g_boxes.size()) g_boxes[box].hidden = kBoxBack;
@@ -482,6 +582,27 @@ bool Move(Shot& s, const std::vector<Car>& cars, float seconds, int* after_out) 
    this PC decides for. */
 void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
     bool incoming = false;
+    std::vector<Civil> traffic;
+    if (!g_shots.empty() || !g_thrown.empty()) traffic = Traffic();
+    // Another PC's shot hit the traffic there: this PC's vehicle nearest that place, wrecked the same.
+    for (const Thrown& t : g_thrown) {
+        const Civil* nearest = nullptr;
+        float best = 15.0f;
+        for (const Civil& civil : traffic) {
+            const float d = Length(civil.middle - t.place);
+            if (d < best && generated::ReadU8(civil.body) == kBodyTraffic) {
+                best = d;
+                nearest = &civil;
+            }
+        }
+        if (nearest) Wreck(c, *nearest, t.push);
+    }
+    g_thrown.clear();
+    if (g_watched_left > 0 && --g_watched_left % 10 == 0) {
+        const Vec middle = (Vec3(g_watched_body + kBodyLeast) + Vec3(g_watched_body + kBodyMost)) * 0.5f;
+        std::fprintf(stderr, "[mk]   the wreck: body kind %u at (%.1f %.1f %.1f)\n", unsigned(generated::ReadU8(g_watched_body)),
+                     middle.x, middle.y, middle.z);
+    }
     for (std::size_t i = 0; i < g_shots.size();) {
         Shot& s = g_shots[i];
         const Vec before = s.place;
@@ -512,6 +633,31 @@ void Step(lifted::Context& c, const std::vector<Car>& cars, float seconds) {
             Send(text);
             Notice(car.Mine() ? std::string(kNames[s.kind]) + " SHELL: YOU ARE HIT!" : "HIT!");
             gone = true;
+        }
+        // The traffic: the PC that fired decides, and tells the others.
+        if (!gone && s.mine && s.age >= kSafe) {
+            for (const Civil& civil : traffic) {
+                const Vec step = s.place - before, to = civil.middle - before;
+                const float length2 = Dot(Flat(step), Flat(step));
+                const float t = length2 > 1e-6f ? std::clamp(Dot(Flat(to), Flat(step)) / length2, 0.0f, 1.0f) : 0.0f;
+                const Vec closest = before + step * t;
+                if (Length(Flat(civil.middle - closest)) > civil.reach + 0.6f ||
+                    std::fabs(civil.middle.y - closest.y) > kCivilHeight)
+                    continue;
+                // Thrown on the shot's way, and up.
+                const Vec push = Flat(s.heading) * std::clamp(s.speed * 0.35f, 12.0f, 32.0f) + Vec{0, 13.0f, 0};
+                if (!Wreck(c, civil, push)) continue;
+                if (kLog)
+                    std::fprintf(stderr, "[mk] %s %08X hits the traffic at (%.1f %.1f %.1f)\n", kNames[s.kind], unsigned(s.id),
+                                 civil.middle.x, civil.middle.y, civil.middle.z);
+                char text[160];
+                std::snprintf(text, sizeof text, "T %08X %.1f %.1f %.1f %.1f %.1f %.1f", unsigned(s.id), civil.middle.x,
+                              civil.middle.y, civil.middle.z, push.x, push.y, push.z);
+                Send(text);
+                Notice("HIT!");
+                gone = true;
+                break;
+            }
         }
         if (gone) {
             if (kLog && s.mine)
@@ -582,6 +728,7 @@ void MkUltraFrame(lifted::Context& c) {
         // No race going (a menu, the pause screen): the shots wait; out of a race, gone.
         if (!on || generated::ReadU32(kCarCount) == 0) {
             g_shots.clear();
+            g_thrown.clear();
             g_boxes.clear();
             g_item = -1;
             if (g_race_from) {
@@ -644,6 +791,7 @@ void MkUltraFrame(lifted::Context& c) {
         else if (s.what == "hold_red") g_item = kRed;
         else if (s.what == "hold_blue") g_item = kBlue;
         else if (s.what == "fire") { fire = true; fire_was = false; }
+        else if (s.what == "lights") mk::LogLights(40);
         else if (s.what == "self") Crash(c, *me);
         else if (s.what == "boost") WriteF32(me->car + kCarBoost, F32(me->car + kCarBoostSize));
         else if (s.what == "empty") WriteF32(me->car + kCarBoost, 0.0f);
@@ -694,38 +842,58 @@ void MkUltraFrame(lifted::Context& c) {
     Badge(g_notice_left > 0.0f ? g_notice : state);
 }
 
-/* The race's HUD drawn (controls.cpp, after 0x001A0790): the shots and the
-   boxes over the picture (mk_draw.cpp). */
-void MkUltraHud(lifted::Context& c) {
+/* The race's view about to be fogged (graphics.cpp, before 0x002419C0): the
+   shots and the boxes drawn in it (mk_draw.cpp). */
+void MkUltraScene(lifted::Context& c) {
     static const char* const mark = std::getenv("B3_MK_MARK");
     // (its value: how far above the car's middle - 0, inside it, tests the depth)
     static const float mark_lift = mark ? std::strtof(mark, nullptr) : 0.0f;
-    if (ModeNow() == kOff) return;
-    std::vector<Thing> things;
-    for (const Shot& s : g_shots) {
-        Thing t;
-        t.model = s.kind == kGreen ? kModelGreen : s.kind == kRed ? kModelRed : kModelBlue;
-        t.place = s.place;
-        t.turn = s.age * 9.0f;
-        things.push_back(t);
-    }
-    for (const Box& b : g_boxes) {
-        if (b.hidden > 0 || Length(b.place - g_me) > 350.0f) continue;
-        Thing t;
-        t.model = kModelBox;
-        t.place = b.place;
-        t.turn = float(g_clock) * 1.6f;
-        things.push_back(t);
-    }
-    if (mark)
-        for (const Car& car : Cars()) {
+    static const bool edges = std::getenv("B3_MK_ROAD") != nullptr;
+    static std::vector<Thing> things;
+    things.clear();
+    if (ModeNow() != kOff && g_race_from) {
+        for (const Shot& s : g_shots) {
             Thing t;
-            t.model = car.Mine() ? kModelGreen : kModelRed;
-            t.place = car.place + Vec{0, mark_lift, 0};
-            t.turn = float(g_clock) * 2.0f;
+            t.model = s.kind == kGreen ? kModelGreen : s.kind == kRed ? kModelRed : kModelBlue;
+            t.place = s.place;
+            t.turn = s.age * 9.0f;
             things.push_back(t);
         }
-    Draw(c, std::move(things));
+        for (const Box& b : g_boxes) {
+            if (b.hidden > 0 || Length(b.place - g_me) > 350.0f) continue;
+            Thing t;
+            t.model = kModelBox;
+            // (each at its own turn, bobbing a little)
+            const float own = float(&b - g_boxes.data());
+            t.place = b.place + Vec{0, 0.12f * std::sin(float(g_clock) * 2.0f + own), 0};
+            t.turn = float(g_clock) * 1.3f + own;
+            t.tilt = 0.6f;
+            things.push_back(t);
+        }
+        if (mark)
+            for (const Car& car : Cars()) {
+                Thing t;
+                t.model = car.Mine() ? kModelGreen : kModelRed;
+                t.place = car.place + Vec{0, mark_lift, 0};
+                t.turn = float(g_clock) * 2.0f;
+                things.push_back(t);
+            }
+        // B3_MK_ROAD=1: a shell on each edge of the road, the sections about this car (the road's test).
+        if (edges && TrackSections()) {
+            const RoadPlace at = TrackLocate(g_me, -1);
+            for (int k = -4; k < 40; ++k) {
+                float half = 0;
+                TrackWorld({at.along + float(k), 0}, nullptr, nullptr, &half);
+                for (int side = -1; side <= 1; side += 2) {
+                    Thing t;
+                    t.model = side < 0 ? kModelGreen : kModelRed;
+                    t.place = TrackWorld({TrackWrap(float(int(at.along)) + float(k)), half * float(side)});
+                    things.push_back(t);
+                }
+            }
+        }
+    }
+    Draw(c, things, float(g_clock));
 }
 
 // ------------------------------------------------------------ the lobby's side (lan_lobby.cpp)

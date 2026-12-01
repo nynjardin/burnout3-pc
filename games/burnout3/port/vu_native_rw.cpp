@@ -34,6 +34,8 @@
 #include "ps2host/vu.h"
 #include "ps2host/vu_native.h"
 
+void MkLightProbe(const float* vu1_data);     // mk_draw.cpp: a car's lighting, for the mod's shells
+
 namespace {
 
 using ps2host::Vu;
@@ -98,6 +100,7 @@ int Decide(const Vu& vu, Cars* k) {
     k->n4 = (k->n + 3) & ~3u;
     if (k->top + 3 * k->n4 + 1 > 1024) return -3;
     k->rebuild = Lo(mem, 965, 3) == 0;
+    if (k->rebuild) MkLightProbe(reinterpret_cast<const float*>(mem));
     k->path_a = Lo(mem, 1013, 1) == 0;
     k->prefix = Lo(mem, 1006, 0) != 0;
     if (k->rebuild) {

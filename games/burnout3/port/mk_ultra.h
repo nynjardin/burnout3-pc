@@ -73,16 +73,19 @@ float TrackAhead(float a, float b);
 
 enum Model { kModelGreen, kModelRed, kModelBlue, kModelBox, kModels };
 
-/* Something to draw: a model at a place of the world, turned about the
-   upright by `turn` (radians). */
+/* Something to draw: a model at a place of the world, tilted about its
+   right by `tilt` then turned about the upright by `turn` (radians). */
 struct Thing {
     int model = kModelGreen;
     Vec place;
-    float turn = 0;
+    float turn = 0, tilt = 0;
 };
 
-/* The things drawn over the race's picture, behind what is nearer than they
-   are. Called with the race's HUD just drawn (0x001A0790). */
-void Draw(lifted::Context& c, std::vector<Thing> things);
+/* The things drawn in the race's 3D, lit as its cars are. Called as the
+   view's fog begins (0x002419C0); `clock` in seconds, for what moves on a
+   thing. */
+void Draw(lifted::Context& c, const std::vector<Thing>& things, float clock);
+/* The next `count` cars' lighting said (B3_MK_TEST's "lights"). */
+void LogLights(int count);
 
 }  // namespace mk

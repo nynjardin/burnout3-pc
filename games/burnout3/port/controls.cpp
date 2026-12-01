@@ -60,7 +60,6 @@
 bool MenuShowing();                         // mouse.cpp
 unsigned long long RaceWorldCalls();        // widescreen.cpp
 void F_001A0790(lifted::Context& c);        // the race's HUD
-void MkUltraHud(lifted::Context& c);        // mk_ultra.cpp: its shots drawn over it
 
 void OrbitStick(ps2host::HostPadState* pad, bool racing);     // orbit_camera.cpp
 
@@ -213,7 +212,6 @@ unsigned long long g_hud_calls = 0;
 void RaceHud(lifted::Context& c) {
     ++g_hud_calls;
     F_001A0790(c);
-    MkUltraHud(c);
 }
 
 /* Racing: the race's world went on, and its HUD was drawn, in the last few

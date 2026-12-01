@@ -74,6 +74,7 @@ void F_00426C10(lifted::Context& c);
 void F_002419C0(lifted::Context& c);
 void F_001F3080(lifted::Context& c);
 
+void MkUltraScene(lifted::Context& c);      // mk_ultra.cpp: its shots, drawn as a view's fog begins
 namespace {
 
 namespace pack = ps2host::texture_pack;
@@ -711,6 +712,7 @@ bool g_split = false;            // the views drawn last split (Split)
 void Fog(lifted::Context& c) {
     ++g_pictures[PlayerOf(CurrentView())];
     g_split = Split(CurrentView());
+    MkUltraScene(c);
     if (Graphics("ao") == "on" || Graphics("shadows") == "modern") Occlusion(c);
     if (SsrLevel() > 0) Reflections(c, SsrLevel() == 2);
     // SMOKE AND FIRE MODERN: the scene's depth saved for the particles drawn
@@ -879,28 +881,25 @@ void RegisterGraphics() {
 /* widescreen.cpp's SetViewWindow: the camera a view is drawn with, its
    window just given - the view's (the graphics manager's view index then).
    PS2_FX_LOG=1 tells each camera's mapping. */
-/* A place of the race's world on its picture (mk_ultra.cpp: its shots drawn
-   over it): x and y as fractions of the picture, from its top left; how far
-   ahead of the camera it is, in metres; the picture's height a metre takes
-   there; and the depth buffer's value for it (zScale / depth + zShift, the
-   RwCamera's +0x8C and +0x90). False behind the camera, or with no camera yet. The
-   RwCamera's view matrix (+0x20: RenderWare's, which takes a world point to
-   the picture's 0-1 once divided by its depth). */
-bool ProjectToPicture(const float* world, float* x, float* y, float* depth, float* per_metre, u32* z) {
+/* The race's view as its fog begins (mk_draw.cpp: the mod's shots drawn in
+   it): RenderWare's view matrix (the RwCamera's +0x20: out[j] = x m[j] +
+   y m[3 + j] + z m[6 + j] + m[9 + j], the picture's 0-1 across and down once
+   divided by out[2], the depth ahead in metres), the depth buffer's mapping
+   (Z = zScale / depth + zShift, +0x8C and +0x90), where the camera is, and
+   the view's FRAME and ZBUF. False with no camera yet, or in a split screen. */
+bool RaceView(float* m, float* z_scale, float* z_shift, float* eye, u64* frame, u64* zbuf) {
     const u32 camera = CameraOf(0);
-    if (!camera) return false;
-    float out[3];
-    for (u32 j = 0; j < 3; ++j)
-        out[j] = world[0] * F32(camera + 0x20u + 4u * j) + world[1] * F32(camera + 0x30u + 4u * j) +
-                 world[2] * F32(camera + 0x40u + 4u * j) + F32(camera + 0x50u + 4u * j);
-    const float window_y = F32(camera + 0x6Cu);
-    if (!(out[2] > 0.5f) || !(window_y > 0.0f)) return false;
-    *x = out[0] / out[2];
-    *y = out[1] / out[2];
-    *depth = out[2];
-    *per_metre = 1.0f / (2.0f * window_y * out[2]);
-    const float deep = F32(camera + 0x8Cu) / out[2] + F32(camera + 0x90u);
-    *z = deep <= 0.0f ? 0u : deep >= 16777215.0f ? 0xFFFFFFu : u32(deep);
+    const View v = CurrentView();
+    if (!camera || Split(v) || !v.zbuf) return false;
+    const Camera k = ReadCamera(camera);
+    if (!k.valid) return false;
+    for (u32 row = 0; row < 4; ++row)
+        for (u32 j = 0; j < 3; ++j) m[3 * row + j] = F32(camera + 0x20u + 16u * row + 4u * j);
+    *z_scale = k.z_scale;
+    *z_shift = k.z_shift;
+    for (int i = 0; i < 3; ++i) eye[i] = k.pos[i];
+    *frame = v.frame;
+    *zbuf = v.zbuf;
     return true;
 }
 
